@@ -1,0 +1,107 @@
+[project]
+name = "smart-reminder"
+version = "2.0.0"
+description = "智能提醒器 - Windows 11 原生通知与iCal RRULE支持"
+authors = [
+    {name = "Assistant", email = "assistant@example.com"},
+]
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.13"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows :: Windows 10",
+    "Operating System :: Microsoft :: Windows :: Windows 11",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Scheduling",
+    "Topic :: Utilities",
+]
+dependencies = [
+    # 日志处理
+    "concurrent-log-handler>=0.9.28",
+    # Windows 通知 (调整版本以避免兼容性问题)
+    "win10toast>=0.9",
+    # RRULE 支持
+    "python-dateutil>=2.8.0",
+    "icalendar>=5.0.0",
+    # 配置文件处理
+    "pyyaml>=6.0.0",
+    # 时区处理
+    "pytz>=2023.3",
+    # 系统集成
+    "psutil>=5.9.0",
+    "winsdk",
+]
+
+[project.optional-dependencies]
+# Windows 11 增强功能 (可选，避免安装问题)
+win11 = [
+    "pywin32>=306",
+    "winsdk<=1.0.0",
+]
+
+# 开发依赖
+dev = [
+    "pytest>=7.0.0",
+    "pytest-asyncio>=0.21.0",
+    "black>=23.0.0",
+    "isort>=5.12.0",
+    "mypy>=1.5.0",
+    "coverage>=7.0.0",
+    "rich>=13.0.0",
+]
+
+[project.scripts]
+smart-reminder = "main:main"
+sr = "main:main"
+
+[project.urls]
+Homepage = "https://github.com/assistant/smart-reminder"
+Repository = "https://github.com/assistant/smart-reminder.git"
+Documentation = "https://github.com/assistant/smart-reminder/wiki"
+"Bug Tracker" = "https://github.com/assistant/smart-reminder/issues"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# 关键修复：明确指定包的位置
+[tool.hatch.build.targets.wheel]
+packages = ["reminder"]
+include = [
+    "main.py",
+    "logger.py", 
+    "config.yaml",
+    "README.md",
+]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/reminder",
+    "/main.py",
+    "/logger.py",
+    "/config.yaml",
+    "/README.md",
+    "/pyproject.toml",
+]
+
+# 版本从 __init__.py 获取
+[tool.hatch.version]
+path = "reminder/__init__.py"
+
+[tool.black]
+line-length = 100
+target-version = ['py313']
+
+[tool.isort]
+profile = "black"
+line_length = 100
+
+[tool.mypy]
+python_version = "3.13"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = false  # 先设为false避免类型检查错误

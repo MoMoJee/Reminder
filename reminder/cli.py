@@ -1,0 +1,434 @@
+import argparse
+import json
+import sys
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+
+from .models import Reminder, NotificationLevel, ReminderStatus, MissPolicy, QuietBehavior
+from .database import ReminderDatabase
+from .scheduler import SchedulerEngine
+from .windows_notifier import WindowsNotifier
+from .timezone_utils import TimeZoneUtils
+
+class ReminderCLI:
+    """提醒器命令行接口"""
+
+    def __init__(self, database: ReminderDatabase, scheduler: Optional[SchedulerEngine] = None):
+        self.db = database
+        self.scheduler = scheduler
+
+    def run(self, args=None):
+        """运行CLI"""
+        parser = self.create_parser()
+        parsed_args = parser.parse_args(args)
+
+        if hasattr(parsed_args, 'func'):
+            try:
+                parsed_args.func(parsed_args)
+            except Exception as e:
+                print(f"错误: {e}")
+                sys.exit(1)
+        else:
+            parser.print_help()
+
+    def create_parser(self):
+        """创建参数解析器"""
+        parser = argparse.ArgumentParser(description='智能提醒器')
+        subparsers = parser.add_subparsers(title='命令', dest='command')
+
+        # 创建提醒
+        create_parser = subparsers.add_parser('create', help='创建新提醒')
+        create_parser.add_argument('title', help='提醒标题')
+        create_parser.add_argument('-c', '--content', help='提醒内容', default='')
+        create_parser.add_argument('-t', '--time', help='触发时间 (YYYY-MM-DD HH:MM:SS)')
+        create_parser.add_argument('-d', '--duration', help='倒计时时长 (如: 30m, 2h, 1d)')
+        create_parser.add_argument('-p', '--priority', choices=['critical', 'high', 'normal', 'low', 'debug'], 
+                                 default='normal', help='优先级')
+        create_parser.add_argument('--tags', help='标签，逗号分隔')
+        create_parser.add_argument('--timezone', help='时区 (UTC, 本地时区名称，或留空使用本地时区)', default=None)
+        create_parser.set_defaults(func=self.create_reminder)
+
+        # 列出提醒
+        list_parser = subparsers.add_parser('list', help='列出提醒')
+        list_parser.add_argument('-s', '--status', choices=['active', 'paused', 'completed', 'expired'], 
+                               help='按状态筛选')
+        list_parser.add_argument('-a', '--all', action='store_true', help='显示所有状态')
+        list_parser.set_defaults(func=self.list_reminders)
+
+        # 显示提醒详情
+        show_parser = subparsers.add_parser('show', help='显示提醒详情')
+        show_parser.add_argument('id', help='提醒ID')
+        show_parser.set_defaults(func=self.show_reminder)
+
+        # 编辑提醒
+        edit_parser = subparsers.add_parser('edit', help='编辑提醒')
+        edit_parser.add_argument('id', help='提醒ID')
+        edit_parser.add_argument('-t', '--title', help='新标题')
+        edit_parser.add_argument('-c', '--content', help='新内容')
+        edit_parser.add_argument('--time', help='新触发时间 (YYYY-MM-DD HH:MM:SS)')
+        edit_parser.add_argument('-p', '--priority', choices=['critical', 'high', 'normal', 'low', 'debug'], 
+                               help='新优先级')
+        edit_parser.set_defaults(func=self.edit_reminder)
+
+        # 删除提醒
+        delete_parser = subparsers.add_parser('delete', help='删除提醒')
+        delete_parser.add_argument('id', help='提醒ID')
+        delete_parser.set_defaults(func=self.delete_reminder)
+
+        # 暂停/恢复提醒
+        pause_parser = subparsers.add_parser('pause', help='暂停提醒')
+        pause_parser.add_argument('id', help='提醒ID')
+        pause_parser.set_defaults(func=self.pause_reminder)
+
+        resume_parser = subparsers.add_parser('resume', help='恢复提醒')
+        resume_parser.add_argument('id', help='提醒ID')
+        resume_parser.set_defaults(func=self.resume_reminder)
+
+        # 重置倒计时
+        reset_parser = subparsers.add_parser('reset', help='重置倒计时')
+        reset_parser.add_argument('id', help='提醒ID')
+        reset_parser.set_defaults(func=self.reset_reminder)
+
+        # 立即触发
+        trigger_parser = subparsers.add_parser('trigger', help='立即触发提醒')
+        trigger_parser.add_argument('id', help='提醒ID')
+        trigger_parser.set_defaults(func=self.trigger_reminder)
+
+        # 统计信息
+        stats_parser = subparsers.add_parser('stats', help='显示统计信息')
+        stats_parser.set_defaults(func=self.show_statistics)
+
+        # 测试通知
+        test_parser = subparsers.add_parser('test', help='测试通知功能')
+        test_parser.set_defaults(func=self.test_notification)
+
+        return parser
+
+    def create_reminder(self, args):
+        """创建新提醒"""
+        # 解析优先级
+        priority_map = {
+            'critical': NotificationLevel.CRITICAL,
+            'high': NotificationLevel.HIGH,
+            'normal': NotificationLevel.NORMAL,
+            'low': NotificationLevel.LOW,
+            'debug': NotificationLevel.DEBUG
+        }
+        priority = priority_map[args.priority]
+
+        # 解析标签
+        tags = [tag.strip() for tag in args.tags.split(',')] if args.tags else []
+
+        # 创建提醒对象
+        reminder = Reminder(
+            title=args.title,
+            content=args.content,
+            tags=tags,
+            priority=priority
+        )
+
+        # 解析时间
+        if args.time and args.duration:
+            print("错误: 不能同时指定触发时间和倒计时时长")
+            return
+
+        if args.time:
+            try:
+                # 解析时间字符串
+                if ' ' in args.time:
+                    # 包含日期和时间
+                    trigger_time = TimeZoneUtils.parse_datetime_input(args.time, input_timezone=args.timezone)
+                else:
+                    # 只有日期，默认时间为当前时间
+                    current_time = datetime.now().strftime('%H:%M:%S')
+                    trigger_time = TimeZoneUtils.parse_datetime_input(args.time, current_time, args.timezone)
+                
+                reminder.trigger_at = trigger_time
+                reminder.next_trigger = trigger_time
+                
+                print(f"触发时间设置为: {TimeZoneUtils.format_for_display(trigger_time)}")
+            except ValueError as e:
+                print(f"错误: 时间格式不正确 - {e}")
+                print("正确格式: YYYY-MM-DD HH:MM:SS 或 YYYY-MM-DD")
+                return
+
+        elif args.duration:
+            duration = self.parse_duration(args.duration)
+            if duration:
+                reminder.duration = duration
+                reminder.countdown_start = datetime.now(timezone.utc)
+                reminder.next_trigger = reminder.countdown_start + duration
+            else:
+                print("错误: 时长格式不正确，如: 30m, 2h, 1d")
+                return
+
+        else:
+            print("错误: 必须指定触发时间(-t)或倒计时时长(-d)")
+            return
+
+        # 保存到数据库
+        if self.db.save_reminder(reminder):
+            print(f"创建提醒成功: {reminder.id}")
+            print(f"标题: {reminder.title}")
+            print(f"触发时间: {reminder.next_trigger}")
+
+            # 如果调度器可用，添加到调度队列
+            if self.scheduler:
+                self.scheduler.add_reminder(reminder)
+        else:
+            print("保存提醒失败")
+
+    def list_reminders(self, args):
+        """列出提醒"""
+        status_filter = None
+        if args.status:
+            status_filter = ReminderStatus(args.status)
+        elif not args.all:
+            status_filter = ReminderStatus.ACTIVE  # 默认只显示活跃的
+
+        reminders = self.db.get_all_reminders(status_filter)
+
+        if not reminders:
+            print("没有找到提醒")
+            return
+
+        print(f"\n找到 {len(reminders)} 个提醒:\n")
+        print(f"{'ID':<8} {'标题':<20} {'状态':<8} {'优先级':<8} {'下次触发':<25}")
+        print("-" * 90)
+
+        for reminder in reminders:
+            next_trigger_display = TimeZoneUtils.format_for_display(reminder.next_trigger) if reminder.next_trigger else 'N/A'
+            print(f"{reminder.id[:8]:<8} {reminder.title[:20]:<20} {reminder.status.value:<8} {reminder.priority.name:<8} {next_trigger_display:<25}")
+
+    def show_reminder(self, args):
+        """显示提醒详情"""
+        reminder = self.db.get_reminder(args.id)
+        if not reminder:
+            print(f"未找到ID为 {args.id} 的提醒")
+            return
+
+        print(f"\n提醒详情:")
+        print(f"ID: {reminder.id}")
+        print(f"标题: {reminder.title}")
+        print(f"内容: {reminder.content}")
+        print(f"标签: {', '.join(reminder.tags)}")
+        print(f"优先级: {reminder.priority.name}")
+        print(f"状态: {reminder.status.value}")
+
+        if reminder.trigger_at:
+            print(f"触发时间: {TimeZoneUtils.format_for_display(reminder.trigger_at)}")
+        elif reminder.duration:
+            print(f"倒计时时长: {reminder.duration}")
+            if reminder.countdown_start:
+                print(f"开始时间: {TimeZoneUtils.format_for_display(reminder.countdown_start)}")
+
+        if reminder.next_trigger:
+            print(f"下次触发: {TimeZoneUtils.format_for_display(reminder.next_trigger)}")
+
+        print(f"创建时间: {TimeZoneUtils.format_for_display(reminder.created_at)}")
+        print(f"更新时间: {TimeZoneUtils.format_for_display(reminder.updated_at)}")
+
+        if reminder.last_triggered:
+            print(f"最后触发: {TimeZoneUtils.format_for_display(reminder.last_triggered)}")
+
+    def edit_reminder(self, args):
+        """编辑提醒"""
+        reminder = self.db.get_reminder(args.id)
+        if not reminder:
+            print(f"未找到ID为 {args.id} 的提醒")
+            return
+
+        # 更新字段
+        updated = False
+
+        if args.title:
+            reminder.title = args.title
+            updated = True
+
+        if args.content:
+            reminder.content = args.content
+            updated = True
+
+        if args.priority:
+            priority_map = {
+                'critical': NotificationLevel.CRITICAL,
+                'high': NotificationLevel.HIGH,
+                'normal': NotificationLevel.NORMAL,
+                'low': NotificationLevel.LOW,
+                'debug': NotificationLevel.DEBUG
+            }
+            reminder.priority = priority_map[args.priority]
+            updated = True
+
+        if args.time:
+            try:
+                trigger_time = datetime.strptime(args.time, '%Y-%m-%d %H:%M:%S')
+                # 假设输入的是本地时间，转换为UTC
+                local_tz = datetime.now().astimezone().tzinfo
+                trigger_time = trigger_time.replace(tzinfo=local_tz).astimezone(timezone.utc)
+                reminder.trigger_at = trigger_time
+                reminder.next_trigger = trigger_time
+                reminder.duration = None  # 清除倒计时
+                reminder.countdown_start = None
+                updated = True
+            except ValueError:
+                print("错误: 时间格式不正确，应为 YYYY-MM-DD HH:MM:SS")
+                return
+
+        if updated:
+            reminder.updated_at = datetime.now(timezone.utc)
+            if self.db.save_reminder(reminder):
+                print(f"更新提醒成功: {reminder.id}")
+
+                # 如果调度器可用，重新加载
+                if self.scheduler:
+                    self.scheduler._reload_reminders()
+            else:
+                print("保存提醒失败")
+        else:
+            print("没有指定要更新的字段")
+
+    def delete_reminder(self, args):
+        """删除提醒"""
+        if self.db.delete_reminder(args.id):
+            print(f"删除提醒成功: {args.id}")
+
+            # 如果调度器可用，重新加载
+            if self.scheduler:
+                self.scheduler.remove_reminder(args.id)
+        else:
+            print(f"删除提醒失败: {args.id}")
+
+    def pause_reminder(self, args):
+        """暂停提醒"""
+        reminder = self.db.get_reminder(args.id)
+        if not reminder:
+            print(f"未找到ID为 {args.id} 的提醒")
+            return
+
+        reminder.pause()
+        if self.db.save_reminder(reminder):
+            print(f"暂停提醒成功: {args.id}")
+
+            # 如果调度器可用，重新加载
+            if self.scheduler:
+                self.scheduler.remove_reminder(args.id)
+        else:
+            print("保存提醒失败")
+
+    def resume_reminder(self, args):
+        """恢复提醒"""
+        reminder = self.db.get_reminder(args.id)
+        if not reminder:
+            print(f"未找到ID为 {args.id} 的提醒")
+            return
+
+        reminder.resume()
+        if self.db.save_reminder(reminder):
+            print(f"恢复提醒成功: {args.id}")
+
+            # 如果调度器可用，添加到调度队列
+            if self.scheduler:
+                self.scheduler.add_reminder(reminder)
+        else:
+            print("保存提醒失败")
+
+    def reset_reminder(self, args):
+        """重置倒计时提醒"""
+        reminder = self.db.get_reminder(args.id)
+        if not reminder:
+            print(f"未找到ID为 {args.id} 的提醒")
+            return
+
+        if not reminder.duration:
+            print("该提醒不是倒计时类型")
+            return
+
+        reminder.reset_countdown()
+        if self.db.save_reminder(reminder):
+            print(f"重置倒计时成功: {args.id}")
+            print(f"新的触发时间: {reminder.next_trigger}")
+
+            # 如果调度器可用，重新加载
+            if self.scheduler:
+                self.scheduler.add_reminder(reminder)
+        else:
+            print("保存提醒失败")
+
+    def trigger_reminder(self, args):
+        """立即触发提醒"""
+        if self.scheduler:
+            if self.scheduler.trigger_now(args.id):
+                print(f"触发提醒成功: {args.id}")
+            else:
+                print(f"触发提醒失败: {args.id}")
+        else:
+            print("调度器不可用，无法触发提醒")
+
+    def show_statistics(self, args):
+        """显示统计信息"""
+        stats = self.db.get_statistics()
+
+        print("\n=== 提醒器统计信息 ===\n")
+
+        # 按状态统计
+        if 'by_status' in stats:
+            print("按状态分布:")
+            for status, count in stats['by_status'].items():
+                print(f"  {status}: {count}")
+            print()
+
+        # 按优先级统计
+        if 'by_priority' in stats:
+            print("按优先级分布:")
+            for priority, count in stats['by_priority'].items():
+                print(f"  {priority}: {count}")
+            print()
+
+        # 通知成功率
+        if 'notification_success_rate' in stats:
+            print(f"通知成功率: {stats['notification_success_rate']}%")
+            print()
+
+        # 调度器状态
+        if self.scheduler:
+            status = self.scheduler.get_status()
+            print("调度器状态:")
+            print(f"  运行状态: {'运行中' if status['running'] else '已停止'}")
+            print(f"  队列中提醒数: {status['queued_reminders']}")
+
+            if status['next_triggers']:
+                print("  接下来的触发时间:")
+                for trigger_time, reminder_id in status['next_triggers']:
+                    print(f"    {trigger_time} - {reminder_id[:8]}")
+
+    def test_notification(self, args):
+        """测试通知功能"""
+        notifier = WindowsNotifier()
+        if notifier.test_notification():
+            print("通知测试成功")
+        else:
+            print("通知测试失败")
+
+    def parse_duration(self, duration_str: str) -> Optional[timedelta]:
+        """解析时长字符串"""
+        try:
+            # 支持的格式: 30s, 5m, 2h, 1d
+            if duration_str.endswith('s'):
+                seconds = int(duration_str[:-1])
+                return timedelta(seconds=seconds)
+            elif duration_str.endswith('m'):
+                minutes = int(duration_str[:-1])
+                return timedelta(minutes=minutes)
+            elif duration_str.endswith('h'):
+                hours = int(duration_str[:-1])
+                return timedelta(hours=hours)
+            elif duration_str.endswith('d'):
+                days = int(duration_str[:-1])
+                return timedelta(days=days)
+            else:
+                # 尝试解析为分钟数
+                minutes = int(duration_str)
+                return timedelta(minutes=minutes)
+        except ValueError:
+            return None
