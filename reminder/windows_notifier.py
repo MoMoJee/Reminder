@@ -35,7 +35,7 @@ class WindowsNotifier:
         self.toast_notifier = None
         self.use_powershell_fallback = True  # 默认使用PowerShell，更稳定
         
-        if HAS_WIN10TOAST:
+        if HAS_WIN10TOAST and ToastNotifier:
             try:
                 # 只有在明确要求时才使用win10toast
                 enable_toast = os.environ.get('REMINDER_USE_WIN10TOAST', 'false').lower() == 'true'
@@ -59,23 +59,30 @@ class WindowsNotifier:
             title = reminder.title or "提醒"
             message = reminder.content or "您有一个提醒"
 
-            # 根据优先级设置图标和持续时间
-            duration = self._get_duration_by_priority(reminder.priority)
-            icon_path = self._get_icon_by_priority(reminder.priority)
-
-            # 尝试使用 Toast 通知
-            if self.toast_notifier:
+            # 优先使用PowerShell方案，更稳定
+            if self.use_powershell_fallback or not self.toast_notifier:
+                success = self._send_powershell_notification(title, message, reminder.priority)
+                method = "PowerShell"
+            else:
+                # 根据优先级设置图标和持续时间
+                duration = self._get_duration_by_priority(reminder.priority)
+                icon_path = self._get_icon_by_priority(reminder.priority)
                 success = self._send_toast_notification(title, message, duration, icon_path)
-                if success:
-                    logger.info(f"Toast 通知发送成功: {reminder.id}")
-                    return NotificationResult(success=True)
+                method = "Toast"
 
-            # 备选方案：使用 PowerShell
-            success = self._send_powershell_notification(title, message, reminder.priority)
             if success:
-                logger.info(f"PowerShell 通知发送成功: {reminder.id}")
+                logger.info(f"{method} 通知发送成功: {reminder.id}")
                 return NotificationResult(success=True)
             else:
+                logger.error(f"{method} 通知发送失败: {reminder.id}")
+                # 如果Toast失败，尝试PowerShell备选方案
+                if method == "Toast":
+                    logger.info("尝试PowerShell备选方案...")
+                    success = self._send_powershell_notification(title, message, reminder.priority)
+                    if success:
+                        logger.info(f"PowerShell 备选通知发送成功: {reminder.id}")
+                        return NotificationResult(success=True)
+
                 error_msg = "所有通知方法都失败了"
                 logger.error(f"通知发送失败: {reminder.id} - {error_msg}")
                 return NotificationResult(success=False, error_message=error_msg)
@@ -89,10 +96,18 @@ class WindowsNotifier:
                                duration: int, icon_path: Optional[str] = None) -> bool:
         """发送 Toast 通知"""
         try:
+            if not self.toast_notifier:
+                return False
+                
+            # 确保参数安全，避免WPARAM错误
+            safe_title = str(title)[:64]  # 限制标题长度
+            safe_message = str(message)[:256]  # 限制消息长度
+            safe_duration = max(1, min(duration, 30))  # 限制持续时间范围
+            
             self.toast_notifier.show_toast(
-                title=title,
-                msg=message,
-                duration=duration,
+                title=safe_title,
+                msg=safe_message,
+                duration=safe_duration,
                 icon_path=icon_path,
                 threaded=True  # 非阻塞
             )
@@ -105,38 +120,62 @@ class WindowsNotifier:
                                     priority: NotificationLevel) -> bool:
         """使用 PowerShell 发送通知"""
         try:
-            # 构建 PowerShell 命令
-            # 使用 Windows 内置的通知功能
+            # 清理和转义字符串，防止PowerShell注入
+            safe_title = str(title).replace('"', '`"').replace("'", "`'")[:100]
+            safe_message = str(message).replace('"', '`"').replace("'", "`'")[:300]
+            
+            # 根据优先级选择图标
+            icon_type = "Warning" if priority in [NotificationLevel.HIGH, NotificationLevel.CRITICAL] else "Info"
+            
+            # 构建改进的 PowerShell 命令，使用更现代的方法
             ps_script = f'''
-Add-Type -AssemblyName System.Windows.Forms
-$notify = New-Object System.Windows.Forms.NotifyIcon
-$notify.Icon = [System.Drawing.SystemIcons]::Information
-$notify.BalloonTipTitle = "{title}"
-$notify.BalloonTipText = "{message}"
-$notify.BalloonTipIcon = "Info"
-$notify.Visible = $true
-$notify.ShowBalloonTip(10000)
-Start-Sleep -Seconds 1
-$notify.Dispose()
+try {{
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    
+    $notify = New-Object System.Windows.Forms.NotifyIcon
+    $notify.Icon = [System.Drawing.SystemIcons]::{icon_type}
+    $notify.BalloonTipTitle = "{safe_title}"
+    $notify.BalloonTipText = "{safe_message}"
+    $notify.BalloonTipIcon = "{icon_type}"
+    $notify.Visible = $true
+    
+    # 显示通知
+    $notify.ShowBalloonTip(5000)
+    
+    # 等待短暂时间确保通知显示
+    Start-Sleep -Milliseconds 500
+    
+    # 清理资源
+    $notify.Dispose()
+    
+    Write-Output "SUCCESS"
+}} catch {{
+    Write-Error $_.Exception.Message
+    exit 1
+}}
 '''
 
-            # 执行 PowerShell 脚本
+            # 执行 PowerShell 脚本，使用更安全的参数
             result = subprocess.run(
-                ["powershell", "-Command", ps_script],
+                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
                 capture_output=True,
                 text=True,
-                timeout=15,
-                creationflags=subprocess.CREATE_NO_WINDOW  # 隐藏窗口
+                timeout=10,
+                creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS
             )
 
-            if result.returncode == 0:
+            if result.returncode == 0 and "SUCCESS" in result.stdout:
                 return True
             else:
-                logger.error(f"PowerShell 通知失败: {result.stderr}")
+                logger.error(f"PowerShell 通知失败 (code {result.returncode}): {result.stderr}")
                 return False
 
         except subprocess.TimeoutExpired:
             logger.error("PowerShell 通知超时")
+            return False
+        except FileNotFoundError:
+            logger.error("PowerShell 可执行文件未找到")
             return False
         except Exception as e:
             logger.error(f"PowerShell 通知异常: {e}")
