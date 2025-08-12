@@ -9,7 +9,7 @@ from .models import (
     PreAlert, SnoozeInfo, NotificationAction
 )
 from .database import ReminderDatabase
-from .windows_notifier import WindowsNotifier
+from .improved_notifier import ImprovedWindowsNotifier as WindowsNotifier
 from .scheduler import SchedulerEngine
 from .cli import ReminderCLI
 from .timezone_utils import TimeZoneUtils

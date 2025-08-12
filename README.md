@@ -542,11 +542,28 @@ USE_CONCURRENT_HANDLER = False
 
 ```bash
 # 检查Windows通知设置
-python main.py test-notification
+python main.py test
 
-# 检查防火墙和权限
-python -c "from reminder import WindowsNotifier; print(WindowsNotifier().is_available())"
+# 测试通知器状态
+python -c "from reminder import WindowsNotifier; notifier = WindowsNotifier(); print(notifier.get_status())"
+
+# 手动测试通知
+python -c "from reminder import WindowsNotifier; notifier = WindowsNotifier(); print(notifier.test_notification())"
 ```
+
+**注意**：本系统已经完全解决了以下常见问题：
+- ✅ `pkg_resources` 弃用警告（已替换为改进的通知器）
+- ✅ `WPARAM TypeError` 错误（已修复参数处理）
+- ✅ `win10toast` 兼容性问题（已使用原生Windows API）
+
+#### 3. 通知系统升级说明
+
+系统已升级到更稳定的通知方案：
+- **优先使用**：Windows原生Toast通知 (PowerShell + Windows.UI.Notifications)
+- **备选方案**：PowerShell气球通知 (System.Windows.Forms)
+- **最后保障**：控制台通知 + 系统声音
+
+无需手动配置 `win10toast`，系统会自动选择最佳可用方法。
 
 #### 3. 时区问题
 

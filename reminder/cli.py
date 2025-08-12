@@ -7,7 +7,7 @@ from typing import Optional
 from .models import Reminder, NotificationLevel, ReminderStatus, MissPolicy, QuietBehavior
 from .database import ReminderDatabase
 from .scheduler import SchedulerEngine
-from .windows_notifier import WindowsNotifier
+from .improved_notifier import ImprovedWindowsNotifier as WindowsNotifier
 from .timezone_utils import TimeZoneUtils
 
 class ReminderCLI:

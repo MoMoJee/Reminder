@@ -7,7 +7,7 @@ from queue import Queue, Empty
 
 from .models import Reminder, ReminderStatus, NotificationResult
 from .database import ReminderDatabase
-from .windows_notifier import WindowsNotifier
+from .improved_notifier import ImprovedWindowsNotifier as WindowsNotifier
 from .timezone_utils import TimeZoneUtils
 
 from logger import logger
