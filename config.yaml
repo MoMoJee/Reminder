@@ -1,147 +1,108 @@
-# 智能提醒器配置文件 - M2增强版本
-
 app:
-  name: "智能提醒器"
-  version: "0.2.0"
-  author: "Assistant"
-  startup_delay: 5  # 开机启动延迟(秒)
-
-# 数据库配置
+  name: 智能提醒器
+  version: 0.1.2
+  author: MoMoJee
+  startup_delay: 5
 database:
-  path: "data/reminders.sqlite"
+  path: data/reminders.sqlite
   backup_enabled: true
-  backup_interval: "24h"
-
-# Windows 11 通知配置
+  backup_interval: 24h
 notifications:
-  default_level: "NORMAL"  # CRITICAL, HIGH, NORMAL, LOW, DEBUG
-  win11_integration: true  # 使用Windows 11原生通知API
-  windows_toast_enabled: false  # 禁用旧版Toast通知
+  default_level: NORMAL
+  win11_integration: true
+  windows_toast_enabled: false
   powershell_fallback: true
-  persistent_critical: true  # 重要提醒在通知中心保留
-  group_by_tag: true  # 按标签分组通知
-
-  # 通知持续时间映射 (秒)
+  persistent_critical: true
+  group_by_tag: true
+  level_filter:
+    enabled: true
+    min_level: NORMAL
+    filtered_behavior: silent
+    queue_max_age_hours: 24
   duration_by_priority:
     CRITICAL: 30
     HIGH: 20
     NORMAL: 10
     LOW: 8
     DEBUG: 5
-
-  # Win11 特性配置
   win11_features:
-    quick_actions: true  # 启用快速操作按钮
-    adaptive_layout: true  # 自适应布局
-    focus_assist_aware: true  # 感知专注助手状态
-    notification_sounds: true  # 通知声音
-
-# 静默时段配置
+    quick_actions: true
+    adaptive_layout: true
+    focus_assist_aware: true
+    notification_sounds: true
 quiet_hours:
   enabled: true
-
-  # 工作日静默时段
   weekdays:
     night:
-      start: "22:00"
-      end: "07:00" 
-      level_threshold: "HIGH"  # 只有HIGH及以上等级才能打破静默
+      start: '22:00'
+      end: '07:00'
+      level_threshold: HIGH
     lunch:
-      start: "12:00"
-      end: "13:00"
-      level_threshold: "CRITICAL"
-
-  # 周末静默时段
+      start: '12:00'
+      end: '13:00'
+      level_threshold: CRITICAL
   weekends:
     night:
-      start: "23:00"
-      end: "09:00"
-      level_threshold: "HIGH"
+      start: '23:00'
+      end: '09:00'
+      level_threshold: HIGH
     afternoon:
-      start: "14:00" 
-      end: "15:00"
-      level_threshold: "CRITICAL"
-
-  # 静默期间行为
-  behavior: "DEFER_TO_NEXT_ACTIVE"  # DEFER_TO_NEXT_ACTIVE, FORCE_IF_CRITICAL, IGNORE
-
-# RRULE 重复规则配置  
+      start: '14:00'
+      end: '15:00'
+      level_threshold: CRITICAL
+  behavior: DEFER_TO_NEXT_ACTIVE
 rrule:
   enabled: true
-  max_occurrences: 1000  # 防止无限重复导致性能问题
-  lookahead_days: 365   # 提前计算触发点的天数
-  timezone_aware: true   # 时区感知计算
-
-  # 支持的频率类型
+  max_occurrences: 1000
+  lookahead_days: 365
+  timezone_aware: true
   supported_frequencies:
-    - DAILY
-    - WEEKLY  
-    - MONTHLY
-    - YEARLY
-
-  # 边界情况处理
+  - DAILY
+  - WEEKLY
+  - MONTHLY
+  - YEARLY
   boundary_handling:
     leap_year_aware: true
-    month_end_smart: true  # 智能处理月末日期
-    dst_transition: true   # 夏令时切换处理
-
-# 错过提醒策略配置
+    month_end_smart: true
+    dst_transition: true
 miss_policy:
-  default: "LATEST_ONLY"  # IGNORE, IMMEDIATE, LATEST_ONLY, BATCH_SUMMARY, DEFER_NEXT
-
-  # 按优先级差异化处理
+  default: LATEST_ONLY
   by_priority:
-    CRITICAL: "IMMEDIATE"     # 立即补发
-    HIGH: "LATEST_ONLY"       # 只补发最新的
-    NORMAL: "BATCH_SUMMARY"   # 批量汇总
-    LOW: "IGNORE"             # 忽略
-    DEBUG: "IGNORE"           # 忽略
-
-  # 批量汇总配置
+    CRITICAL: IMMEDIATE
+    HIGH: LATEST_ONLY
+    NORMAL: BATCH_SUMMARY
+    LOW: IGNORE
+    DEBUG: IGNORE
   batch_summary:
-    max_items: 10      # 单次汇总最大条目数
-    delay_seconds: 300 # 延迟汇总时间(秒)
-
-# 调度器配置
+    max_items: 10
+    delay_seconds: 300
 scheduler:
-  max_sleep_duration: 3600  # 最大睡眠时间(秒)
-  min_sleep_duration: 0.1   # 最小睡眠时间(秒)
-  reload_on_startup: true   # 启动时重载提醒
-  rrule_calculation_threads: 2  # RRULE计算线程数
-
-  # 系统集成
+  max_sleep_duration: 3600
+  min_sleep_duration: 0.1
+  reload_on_startup: true
+  rrule_calculation_threads: 2
   system_integration:
-    monitor_sleep_wake: true    # 监听系统睡眠/唤醒
-    monitor_timezone_change: true  # 监听时区变更
-    monitor_dst_transition: true   # 监听夏令时切换
-    power_management: true      # 电源管理感知
-
-# 日志配置
+    monitor_sleep_wake: true
+    monitor_timezone_change: true
+    monitor_dst_transition: true
+    power_management: true
 logging:
-  level: "INFO"  # DEBUG, INFO, WARNING, ERROR
-  file: "reminder.log"
-  max_size: "10MB"
+  level: INFO
+  file: reminder.log
+  max_size: 10MB
   backup_count: 5
-
-  # 详细日志配置
   detailed_logging:
-    rrule_calculation: false  # RRULE计算详细日志
-    notification_delivery: true  # 通知发送详细日志
-    quiet_hours_logic: true      # 静默时段逻辑日志
-
-# 系统集成配置
+    rrule_calculation: false
+    notification_delivery: true
+    quiet_hours_logic: true
 system:
-  windows_service: false  # 是否注册为Windows服务
-  startup_registry: false  # 是否注册开机启动
-  process_priority: "BELOW_NORMAL"  # 进程优先级
-
-  # Windows特性集成
+  windows_service: false
+  startup_registry: false
+  process_priority: BELOW_NORMAL
   windows_features:
     focus_assist_detection: true
     battery_saver_detection: true
     presentation_mode_detection: true
-
-# 开发调试
 debug:
   test_notifications: true
   verbose_logging: false

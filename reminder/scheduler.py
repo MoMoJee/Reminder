@@ -5,9 +5,10 @@ from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Tuple
 from queue import Queue, Empty
 
-from .models import Reminder, ReminderStatus, NotificationResult
+from .models import Reminder, ReminderStatus, NotificationResult, NotificationLevel
 from .database import ReminderDatabase
 from .improved_notifier import ImprovedWindowsNotifier as WindowsNotifier
+from .notification_filter import NotificationLevelFilter
 from .timezone_utils import TimeZoneUtils
 
 from logger import logger
@@ -15,11 +16,14 @@ from logger import logger
 class SchedulerEngine:
     """调度引擎核心"""
 
-    def __init__(self, database: ReminderDatabase, notifier: WindowsNotifier):
+    def __init__(self, database: ReminderDatabase, notifier: WindowsNotifier, config_path: str = "config.yaml"):
         self.db = database
         self.notifier = notifier
         self.running = False
         self.thread = None
+
+        # 初始化通知过滤器
+        self.notification_filter = NotificationLevelFilter(config_path, database)
 
         # 使用优先队列存储触发时间和提醒ID
         # 元素格式: (trigger_timestamp, reminder_id)
@@ -154,8 +158,8 @@ class SchedulerEngine:
 
         processed_count = 0
 
+        # 1. 处理队列中到期的主要提醒
         with self.queue_lock:
-            # 处理所有到期的提醒
             while self.trigger_queue and self.trigger_queue[0][0] <= current_timestamp:
                 trigger_timestamp, reminder_id = heapq.heappop(self.trigger_queue)
 
@@ -179,8 +183,11 @@ class SchedulerEngine:
                 self._process_single_reminder(reminder)
                 processed_count += 1
 
-        if processed_count > 0:
-            logger.info(f"处理了 {processed_count} 个到期提醒")
+        # 2. 检查所有活跃提醒的提前提醒
+        pre_alert_count = self._process_pre_alerts(current_time)
+
+        if processed_count > 0 or pre_alert_count > 0:
+            logger.info(f"处理了 {processed_count} 个主要提醒，{pre_alert_count} 个提前提醒")
 
     def _process_single_reminder(self, reminder: Reminder):
         """处理单个提醒"""
@@ -216,8 +223,34 @@ class SchedulerEngine:
     def _execute_reminder(self, reminder: Reminder) -> NotificationResult:
         """执行提醒通知"""
         try:
+            # 🆕 应用通知过滤器
+            filter_result = self.notification_filter.process_notification(reminder)
+            
+            if not filter_result['allow']:
+                # 通知被过滤
+                action = filter_result['action']
+                logger.info(f"通知被过滤: {reminder.id} - 动作: {action}")
+                
+                if action == 'ignore':
+                    return NotificationResult(success=True, error_message="通知被过滤 (忽略)")
+                elif action == 'queue':
+                    return NotificationResult(success=True, error_message="通知被过滤 (已排队)")
+                elif action == 'log_only':
+                    return NotificationResult(success=True, error_message="通知被过滤 (仅记录)")
+                else:
+                    return NotificationResult(success=False, error_message=f"未知过滤动作: {action}")
+            
+            # 确定要发送的提醒对象
+            reminder_to_send = filter_result.get('modified_reminder')
+            if reminder_to_send is None:
+                reminder_to_send = reminder  # 使用原始提醒对象
+            
+            # 记录过滤动作（如果有修改）
+            if filter_result['action'] == 'silent':
+                logger.info(f"发送静默通知: {reminder.id}")
+            
             # 发送通知
-            result = self.notifier.send_notification(reminder)
+            result = self.notifier.send_notification(reminder_to_send)
             return result
 
         except Exception as e:
@@ -279,9 +312,13 @@ class SchedulerEngine:
     def _calculate_sleep_duration(self) -> float:
         """计算下次唤醒的睡眠时长"""
         with self.queue_lock:
+            # 为了支持PreAlert，我们需要更频繁地检查
+            # 最长睡眠时间设为10秒，确保提前提醒能及时处理
+            max_sleep = 10.0
+            
             if not self.trigger_queue:
-                # 没有待处理的提醒，使用较长的睡眠时间
-                return 60.0  # 60秒
+                # 没有待处理的提醒，使用中等睡眠时间
+                return max_sleep
 
             # 获取下一个触发时间
             next_trigger_timestamp = self.trigger_queue[0][0]
@@ -289,8 +326,8 @@ class SchedulerEngine:
 
             sleep_duration = next_trigger_timestamp - current_timestamp
 
-            # 确保睡眠时间在合理范围内
-            sleep_duration = max(0.1, min(sleep_duration, 3600))  # 0.1秒到1小时之间
+            # 确保睡眠时间在合理范围内，并且不超过最大值
+            sleep_duration = max(0.1, min(sleep_duration, max_sleep))
 
             return sleep_duration
 
@@ -316,3 +353,83 @@ class SchedulerEngine:
                 'queued_reminders': len(self.trigger_queue),
                 'next_triggers': self.get_next_triggers(3)
             }
+
+    def _process_pre_alerts(self, current_time: datetime) -> int:
+        """处理所有活跃提醒的提前提醒"""
+        processed_count = 0
+        
+        try:
+            # 获取所有活跃提醒
+            active_reminders = self.db.get_all_reminders(ReminderStatus.ACTIVE)
+            logger.debug(f"检查 {len(active_reminders)} 个活跃提醒的提前提醒")
+            
+            for reminder in active_reminders:
+                # 检查是否有应触发的提前提醒
+                due_alerts = reminder.trigger_pre_alerts(current_time)
+                
+                if due_alerts:
+                    logger.info(f"发现 {len(due_alerts)} 个待触发的提前提醒: {reminder.id}")
+                
+                for alert in due_alerts:
+                    logger.info(f"触发提前提醒: {reminder.id} - {alert.message_template or reminder.title}")
+                    
+                    # 创建临时提醒对象用于发送提前通知
+                    pre_alert_reminder = self._create_pre_alert_reminder(reminder, alert)
+                    
+                    # 发送提前提醒通知
+                    result = self._execute_reminder(pre_alert_reminder)
+                    
+                    # 记录提前提醒日志
+                    self.db.log_notification(
+                        reminder_id=f"{reminder.id}_pre_alert_{int(alert.offset.total_seconds())}s",
+                        success=result.success,
+                        error_message=result.error_message,
+                        retry_count=result.retry_count
+                    )
+                    
+                    processed_count += 1
+                
+                # 如果有触发的提前提醒，保存状态更新
+                if due_alerts:
+                    self.db.save_reminder(reminder)
+                    
+        except Exception as e:
+            logger.error(f"处理提前提醒时发生异常: {e}")
+            
+        return processed_count
+
+    def _create_pre_alert_reminder(self, original_reminder: Reminder, pre_alert) -> Reminder:
+        """创建用于发送提前提醒的临时Reminder对象"""
+        # 使用原提醒的基础信息，但应用提前提醒的特定设置
+        message = pre_alert.message_template or f"提前提醒: {original_reminder.title}"
+        
+        # 创建临时提醒对象
+        temp_reminder = Reminder(
+            id=f"{original_reminder.id}_pre_alert",
+            title=f"⏰ {original_reminder.title}",
+            content=message,
+            priority=pre_alert.level,  # 使用提前提醒指定的优先级
+            tags=original_reminder.tags + ["提前提醒"],
+            custom_icon=original_reminder.custom_icon,
+            custom_sound=original_reminder.custom_sound
+        )
+        
+        return temp_reminder
+
+    def update_notification_filter_level(self, new_min_level: NotificationLevel) -> int:
+        """更新通知过滤等级"""
+        return self.notification_filter.update_filter_level(new_min_level)
+    
+    def set_notification_filter_behavior(self, behavior_str: str):
+        """设置通知过滤行为"""
+        from .notification_filter import FilteredBehavior
+        behavior = FilteredBehavior(behavior_str.lower())
+        self.notification_filter.set_filtered_behavior(behavior)
+    
+    def get_notification_filter_status(self) -> dict:
+        """获取通知过滤器状态"""
+        return self.notification_filter.get_queue_status()
+    
+    def cleanup_filtered_notifications(self) -> int:
+        """清理过期的过滤通知"""
+        return self.notification_filter.cleanup_expired_queue()

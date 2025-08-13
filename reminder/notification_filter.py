@@ -1,0 +1,365 @@
+"""
+通知等级过滤器
+控制哪些等级的通知被允许发送，以及被过滤通知的处理方式
+"""
+
+import yaml
+from datetime import datetime
+from typing import List, Optional, Dict, Any
+from enum import Enum
+from dataclasses import dataclass
+
+from .models import Reminder, NotificationLevel, ReminderStatus
+from .database import ReminderDatabase
+from .timezone_utils import TimeZoneUtils
+from logger import logger
+
+class FilteredBehavior(Enum):
+    """被过滤通知的处理行为"""
+    IGNORE = "ignore"           # 完全忽略，不记录
+    SILENT = "silent"          # 静默通知（无声音，简单弹窗）
+    QUEUE = "queue"            # 排队等待，在过滤等级改变后重新通知
+    LOG_ONLY = "log_only"      # 只记录日志，不发送通知
+
+@dataclass
+class FilteredNotification:
+    """被过滤的通知记录"""
+    reminder_id: str
+    original_level: NotificationLevel
+    filtered_at: datetime
+    filter_reason: str
+    content_summary: str
+    
+@dataclass
+class NotificationFilterConfig:
+    """通知过滤配置"""
+    enabled: bool = True
+    min_level: NotificationLevel = NotificationLevel.LOW
+    filtered_behavior: FilteredBehavior = FilteredBehavior.SILENT
+    queue_max_age_hours: int = 24  # 队列中过滤通知的最大保留时间
+
+class NotificationLevelFilter:
+    """通知等级过滤器"""
+    
+    def __init__(self, config_path: str = "config.yaml", database: Optional[ReminderDatabase] = None):
+        self.config_path = config_path
+        self.database = database
+        self.config = self._load_config()
+        
+        # 被过滤的通知队列
+        self.filtered_queue: List[FilteredNotification] = []
+        
+        logger.info(f"通知过滤器初始化: 最低等级={self.config.min_level.name}, 行为={self.config.filtered_behavior.value}")
+    
+    def _load_config(self) -> NotificationFilterConfig:
+        """加载过滤配置"""
+        try:
+            with open(self.config_path, 'r', encoding='utf-8') as f:
+                config_data = yaml.safe_load(f)
+            
+            filter_config = config_data.get('notifications', {}).get('level_filter', {})
+            
+            return NotificationFilterConfig(
+                enabled=filter_config.get('enabled', True),
+                min_level=NotificationLevel[filter_config.get('min_level', 'LOW')],
+                filtered_behavior=FilteredBehavior(filter_config.get('filtered_behavior', 'silent')),
+                queue_max_age_hours=filter_config.get('queue_max_age_hours', 24)
+            )
+            
+        except Exception as e:
+            logger.warning(f"加载过滤配置失败，使用默认配置: {e}")
+            return NotificationFilterConfig()
+    
+    def should_allow_notification(self, reminder: Reminder) -> bool:
+        """检查通知是否应该被允许"""
+        if not self.config.enabled:
+            return True
+            
+        # 检查通知等级是否满足最低要求
+        return reminder.priority <= self.config.min_level
+    
+    def process_notification(self, reminder: Reminder) -> Dict[str, Any]:
+        """
+        处理通知请求
+        
+        Returns:
+            Dict包含:
+            - allow: bool - 是否允许正常通知
+            - action: str - 处理动作
+            - modified_reminder: Optional[Reminder] - 修改后的提醒对象（用于静默通知）
+        """
+        if not self.config.enabled:
+            return {
+                'allow': True,
+                'action': 'normal',
+                'modified_reminder': reminder  # 返回原始提醒对象
+            }
+        
+        if self.should_allow_notification(reminder):
+            # 允许正常通知
+            return {
+                'allow': True,
+                'action': 'normal',
+                'modified_reminder': reminder  # 返回原始提醒对象
+            }
+        
+        # 通知被过滤，根据配置处理
+        logger.info(f"通知被过滤: {reminder.id} (等级: {reminder.priority.name} < 要求: {self.config.min_level.name})")
+        
+        if self.config.filtered_behavior == FilteredBehavior.IGNORE:
+            return self._handle_ignore(reminder)
+        elif self.config.filtered_behavior == FilteredBehavior.SILENT:
+            return self._handle_silent(reminder)
+        elif self.config.filtered_behavior == FilteredBehavior.QUEUE:
+            return self._handle_queue(reminder)
+        elif self.config.filtered_behavior == FilteredBehavior.LOG_ONLY:
+            return self._handle_log_only(reminder)
+        else:
+            # 默认行为：忽略
+            return self._handle_ignore(reminder)
+    
+    def _handle_ignore(self, reminder: Reminder) -> Dict[str, Any]:
+        """处理忽略行为"""
+        return {
+            'allow': False,
+            'action': 'ignore',
+            'modified_reminder': None
+        }
+    
+    def _handle_silent(self, reminder: Reminder) -> Dict[str, Any]:
+        """处理静默通知行为"""
+        # 创建静默版本的提醒
+        silent_reminder = Reminder(
+            id=f"{reminder.id}_silent",
+            title=f"🔇 {reminder.title}",
+            content=f"[静默通知] {reminder.content}",
+            priority=NotificationLevel.LOW,  # 降低到最低等级
+            tags=reminder.tags + ["静默通知"],
+            custom_sound=None,  # 移除声音
+            persistent_notification=False,  # 不持久化
+            trigger_at=reminder.trigger_at,  # 保持原始触发时间
+            status=reminder.status,  # 保持原始状态
+            created_at=reminder.created_at,
+            updated_at=TimeZoneUtils.now_utc()
+        )
+        
+        return {
+            'allow': True,
+            'action': 'silent',
+            'modified_reminder': silent_reminder
+        }
+    
+    def _handle_queue(self, reminder: Reminder) -> Dict[str, Any]:
+        """处理排队等待行为"""
+        # 添加到过滤队列
+        filtered_notification = FilteredNotification(
+            reminder_id=reminder.id,
+            original_level=reminder.priority,
+            filtered_at=TimeZoneUtils.now_utc(),
+            filter_reason=f"等级 {reminder.priority.name} 低于要求 {self.config.min_level.name}",
+            content_summary=f"{reminder.title[:50]}..."
+        )
+        
+        self.filtered_queue.append(filtered_notification)
+        
+        # 记录到数据库（如果可用）
+        if self.database:
+            try:
+                self.database.log_notification(
+                    reminder_id=f"{reminder.id}_filtered",
+                    success=True,
+                    error_message=f"通知已排队: {filtered_notification.filter_reason}",
+                    retry_count=0
+                )
+            except Exception as e:
+                logger.warning(f"记录过滤通知失败: {e}")
+        
+        logger.info(f"通知已加入过滤队列: {reminder.id}")
+        
+        return {
+            'allow': False,
+            'action': 'queue',
+            'modified_reminder': None
+        }
+    
+    def _handle_log_only(self, reminder: Reminder) -> Dict[str, Any]:
+        """处理只记录日志行为"""
+        logger.info(f"过滤通知 (仅记录): {reminder.id} - {reminder.title}")
+        
+        # 记录到数据库（如果可用）
+        if self.database:
+            try:
+                self.database.log_notification(
+                    reminder_id=f"{reminder.id}_logged",
+                    success=True,
+                    error_message=f"通知已记录但未发送: 等级过低",
+                    retry_count=0
+                )
+            except Exception as e:
+                logger.warning(f"记录过滤通知失败: {e}")
+        
+        return {
+            'allow': False,
+            'action': 'log_only',
+            'modified_reminder': None
+        }
+    
+    def update_filter_level(self, new_min_level: NotificationLevel) -> int:
+        """
+        更新过滤等级，并处理排队的通知
+        
+        Returns:
+            int: 重新发送的通知数量
+        """
+        old_level = self.config.min_level
+        self.config.min_level = new_min_level
+        
+        # 保存配置到文件
+        self._save_config()
+        
+        logger.info(f"更新通知过滤等级: {old_level.name} -> {new_min_level.name}")
+        
+        # 如果新等级更宽松，处理排队的通知
+        if new_min_level > old_level and self.config.filtered_behavior == FilteredBehavior.QUEUE:
+            return self._process_queued_notifications()
+        
+        return 0
+    
+    def _process_queued_notifications(self) -> int:
+        """处理排队的通知"""
+        current_time = TimeZoneUtils.now_utc()
+        processed_count = 0
+        remaining_queue = []
+        
+        for filtered_notification in self.filtered_queue:
+            # 检查是否过期
+            age_hours = (current_time - filtered_notification.filtered_at).total_seconds() / 3600
+            if age_hours > self.config.queue_max_age_hours:
+                logger.debug(f"排队通知已过期: {filtered_notification.reminder_id}")
+                continue
+            
+            # 检查是否现在可以发送
+            if filtered_notification.original_level <= self.config.min_level:
+                # 尝试重新发送
+                if self.database:
+                    try:
+                        reminder = self.database.get_reminder(filtered_notification.reminder_id)
+                        if reminder and reminder.status == ReminderStatus.ACTIVE:
+                            # 这里需要调用通知器重新发送
+                            # 实际实现中，这应该通过回调或事件系统处理
+                            logger.info(f"重新发送排队通知: {filtered_notification.reminder_id}")
+                            processed_count += 1
+                            continue
+                    except Exception as e:
+                        logger.error(f"重新发送排队通知失败: {filtered_notification.reminder_id} - {e}")
+            
+            # 保留在队列中
+            remaining_queue.append(filtered_notification)
+        
+        self.filtered_queue = remaining_queue
+        
+        if processed_count > 0:
+            logger.info(f"重新发送了 {processed_count} 个排队通知")
+        
+        return processed_count
+    
+    def get_queue_status(self) -> Dict[str, Any]:
+        """获取过滤队列状态"""
+        current_time = TimeZoneUtils.now_utc()
+        
+        # 统计队列信息
+        total_count = len(self.filtered_queue)
+        level_counts = {}
+        expired_count = 0
+        
+        for notification in self.filtered_queue:
+            level_name = notification.original_level.name
+            level_counts[level_name] = level_counts.get(level_name, 0) + 1
+            
+            age_hours = (current_time - notification.filtered_at).total_seconds() / 3600
+            if age_hours > self.config.queue_max_age_hours:
+                expired_count += 1
+        
+        return {
+            'enabled': self.config.enabled,
+            'current_min_level': self.config.min_level.name,
+            'filtered_behavior': self.config.filtered_behavior.value,
+            'queue_total': total_count,
+            'queue_by_level': level_counts,
+            'queue_expired': expired_count,
+            'queue_max_age_hours': self.config.queue_max_age_hours
+        }
+    
+    def cleanup_expired_queue(self) -> int:
+        """清理过期的排队通知"""
+        current_time = TimeZoneUtils.now_utc()
+        initial_count = len(self.filtered_queue)
+        
+        self.filtered_queue = [
+            notification for notification in self.filtered_queue
+            if (current_time - notification.filtered_at).total_seconds() / 3600 <= self.config.queue_max_age_hours
+        ]
+        
+        cleaned_count = initial_count - len(self.filtered_queue)
+        
+        if cleaned_count > 0:
+            logger.info(f"清理了 {cleaned_count} 个过期的排队通知")
+        
+        return cleaned_count
+    
+    def set_filtered_behavior(self, behavior: FilteredBehavior):
+        """设置过滤行为"""
+        old_behavior = self.config.filtered_behavior
+        self.config.filtered_behavior = behavior
+        
+        # 保存配置到文件
+        self._save_config()
+        
+        logger.info(f"更新过滤行为: {old_behavior.value} -> {behavior.value}")
+        
+        # 如果从队列模式切换到其他模式，清空队列
+        if old_behavior == FilteredBehavior.QUEUE and behavior != FilteredBehavior.QUEUE:
+            cleared_count = len(self.filtered_queue)
+            self.filtered_queue.clear()
+            if cleared_count > 0:
+                logger.info(f"清空了 {cleared_count} 个排队通知")
+    
+    def set_enabled(self, enabled: bool):
+        """设置是否启用过滤器"""
+        old_enabled = self.config.enabled
+        self.config.enabled = enabled
+        
+        # 保存配置到文件
+        self._save_config()
+        
+        logger.info(f"过滤器启用状态: {old_enabled} -> {enabled}")
+    
+    def _save_config(self):
+        """保存过滤配置到文件"""
+        try:
+            # 读取现有配置文件
+            with open(self.config_path, 'r', encoding='utf-8') as f:
+                config_data = yaml.safe_load(f)
+            
+            # 确保notifications和level_filter部分存在
+            if 'notifications' not in config_data:
+                config_data['notifications'] = {}
+            if 'level_filter' not in config_data['notifications']:
+                config_data['notifications']['level_filter'] = {}
+            
+            # 更新过滤配置
+            config_data['notifications']['level_filter'].update({
+                'enabled': self.config.enabled,
+                'min_level': self.config.min_level.name,
+                'filtered_behavior': self.config.filtered_behavior.value,
+                'queue_max_age_hours': self.config.queue_max_age_hours
+            })
+            
+            # 写回文件
+            with open(self.config_path, 'w', encoding='utf-8') as f:
+                yaml.dump(config_data, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
+            
+            logger.info(f"过滤配置已保存到: {self.config_path}")
+            
+        except Exception as e:
+            logger.error(f"保存过滤配置失败: {e}")

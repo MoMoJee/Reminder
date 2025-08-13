@@ -1,9 +1,9 @@
 [project]
 name = "smart-reminder"
-version = "2.0.0"
+version = "0.1.2"
 description = "智能提醒器 - Windows 11 原生通知与iCal RRULE支持"
 authors = [
-    {name = "Assistant", email = "assistant@example.com"},
+    {name = "MoMoJee", email = "momojee@yeah.net"},
 ]
 readme = "README.md"
 license = {text = "MIT"}
@@ -33,7 +33,6 @@ dependencies = [
     "pytz>=2023.3",
     # 系统集成
     "psutil>=5.9.0",
-    "winsdk",
 ]
 
 [project.optional-dependencies]

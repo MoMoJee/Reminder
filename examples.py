@@ -29,31 +29,31 @@ def example_basic_reminders():
 
     # 1. 固定时间提醒
     fixed_time_reminder = Reminder(
-        title="会议提醒",
+        title="HIGH 会议提醒",
         content="下午3点有项目会议，记得准备材料",
         priority=NotificationLevel.HIGH,
-        trigger_at=TimeZoneUtils.now_utc() + timedelta(minutes=2),  # 2分钟后触发
+        trigger_at=TimeZoneUtils.now_utc() + timedelta(minutes=1),  # 1分钟后触发
         tags=["工作", "会议"]
     )
 
     # 2. 倒计时提醒
     countdown_reminder = Reminder(
-        title="番茄工作法",
+        title="NORMAL 番茄工作法",
         content="专注工作25分钟后休息5分钟",
         priority=NotificationLevel.NORMAL,
-        duration=timedelta(minutes=1),  # 1分钟倒计时（演示用）
+        duration=timedelta(seconds=30),  # 半分钟倒计时（演示用）
         tags=["工作", "专注"]
     )
 
     # 3. 带提前提醒的重要事项
     important_reminder = Reminder(
         title="重要约会",
-        content="明天上午10点与客户见面",
+        content="CRITICAL 明天上午10点与客户见面",
         priority=NotificationLevel.CRITICAL,
-        trigger_at=TimeZoneUtils.now_utc() + timedelta(minutes=5),
+        trigger_at=TimeZoneUtils.now_utc() + timedelta(seconds=150),
         pre_alerts=[
-            PreAlert(timedelta(minutes=3), NotificationLevel.NORMAL, "3分钟后有重要约会"),
-            PreAlert(timedelta(minutes=1), NotificationLevel.HIGH, "1分钟后开始重要约会")
+            PreAlert(timedelta(minutes=1), NotificationLevel.NORMAL, "NORMAL 1分钟后有重要约会"),
+            PreAlert(timedelta(seconds=30), NotificationLevel.HIGH, "HIGH 30s后开始重要约会")
         ],
         tags=["重要", "客户"]
     )
@@ -369,7 +369,7 @@ def main():
         if choice == "1":
             db, reminders = example_basic_reminders()
             show_reminder_status(db)
-            run_scheduler_demo(db, reminders, 3)
+            run_scheduler_demo(db, reminders, 8)
 
         elif choice == "2":
             db, reminders = example_rrule_reminders()

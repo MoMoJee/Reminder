@@ -66,27 +66,61 @@ class ImprovedWindowsNotifier:
         except:
             return False
 
+    def _is_silent_notification(self, reminder: Reminder) -> bool:
+        """检测是否为静默通知"""
+        # 检查多个静默通知的标识
+        return (
+            (reminder.id and "_silent" in reminder.id) or  # ID包含_silent后缀
+            (reminder.title and "🔇" in reminder.title) or  # 标题包含静默图标
+            (reminder.content and "[静默通知]" in reminder.content) or  # 内容包含静默标识
+            ("静默通知" in reminder.tags)  # 标签包含静默标识
+            # 注意：不再检查 custom_sound is None，因为这是默认值
+        )
+
     def send_notification(self, reminder: Reminder) -> NotificationResult:
         """发送通知"""
         try:
             title = reminder.title or "提醒"
             message = reminder.content or "您有一个提醒"
             
+            # 检测是否为静默通知
+            is_silent = self._is_silent_notification(reminder)
+            
+            # 添加时间戳到标题，提高可见性
+            timestamp = datetime.now().strftime("%H:%M")
+            enhanced_title = f"🔔 {title} ({timestamp})"
+            
+            # 添加提示信息到消息
+            enhanced_message = f"{message}\n\n💡 提示：如果您看到这个通知，请点击确认收到"
+            
             success = False
             method_used = self.notification_method
             
+            # 根据优先级选择增强策略，但静默通知不播放声音
+            if not is_silent and reminder.priority in [NotificationLevel.CRITICAL, NotificationLevel.HIGH]:
+                # 高优先级：先播放声音
+                self._play_notification_sound(reminder.priority)
+                time.sleep(0.5)
+            
             if self.notification_method == "native_toast":
-                success = self._send_native_toast(title, message, reminder.priority)
+                success = self._send_native_toast(enhanced_title, enhanced_message, reminder.priority, is_silent)
             elif self.notification_method == "powershell":
-                success = self._send_powershell_balloon(title, message, reminder.priority)
+                success = self._send_powershell_balloon(enhanced_title, enhanced_message, reminder.priority, is_silent)
             else:
-                success = self._send_console_notification(title, message, reminder.priority)
+                success = self._send_console_notification(enhanced_title, enhanced_message, reminder.priority, is_silent)
             
             # 如果主方法失败，尝试备选方案
             if not success and self.notification_method != "console":
                 logger.warning(f"{method_used} 通知失败，尝试控制台通知")
-                success = self._send_console_notification(title, message, reminder.priority)
+                success = self._send_console_notification(enhanced_title, enhanced_message, reminder.priority, is_silent)
                 method_used = "console"
+                
+                # 如果是高优先级且非静默，额外尝试系统对话框
+                if not is_silent and reminder.priority in [NotificationLevel.CRITICAL, NotificationLevel.HIGH]:
+                    try:
+                        self._send_fallback_dialog(title, message)
+                    except:
+                        pass
 
             if success:
                 logger.info(f"{method_used} 通知发送成功: {reminder.id}")
@@ -101,24 +135,48 @@ class ImprovedWindowsNotifier:
             logger.error(f"通知异常: {reminder.id} - {error_msg}")
             return NotificationResult(success=False, error_message=error_msg)
 
-    def _send_native_toast(self, title: str, message: str, priority: NotificationLevel) -> bool:
+    def _send_native_toast(self, title: str, message: str, priority: NotificationLevel, is_silent: bool = False) -> bool:
         """使用Windows原生Toast通知（Windows 10+）"""
         try:
-            # 创建临时的PowerShell脚本，使用Windows.UI.Notifications
+            # 清理和转义字符串
+            safe_title = str(title).replace('"', '""')[:100]
+            safe_message = str(message).replace('"', '""')[:300]
+            
+            # 根据优先级设置Toast属性
+            duration = "long" if priority in [NotificationLevel.CRITICAL, NotificationLevel.HIGH] else "short"
+            scenario = "alarm" if priority == NotificationLevel.CRITICAL else "default"
+            
+            # 🆕 静默通知不播放声音
+            if is_silent:
+                audio_src = "silent"  # 静默模式
+            else:
+                audio_src = "ms-winsoundevent:Notification.Looping.Alarm" if priority == NotificationLevel.CRITICAL else "ms-winsoundevent:Notification.Default"
+            
+            # 🆕 根据静默模式生成音频标签
+            if is_silent:
+                audio_tag = '<audio silent="true"/>'  # 静默模式：明确禁用声音
+            else:
+                audio_tag = f'<audio src="{audio_src}" loop="false"/>'  # 正常模式：播放声音
+            
+            # 创建增强的PowerShell脚本
             ps_script = f'''
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
 [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
 
 $template = @"
-<toast>
+<toast duration="{duration}" scenario="{scenario}" activationType="background">
     <visual>
         <binding template="ToastGeneric">
-            <text>{title[:100]}</text>
-            <text>{message[:300]}</text>
+            <text hint-maxLines="1">{safe_title}</text>
+            <text hint-maxLines="4" hint-wrap="true">{safe_message}</text>
         </binding>
     </visual>
-    <audio silent="false"/>
+    {audio_tag}
+    <actions>
+        <action content="确定" arguments="ok" activationType="background"/>
+        <action content="关闭" arguments="dismiss" activationType="background"/>
+    </actions>
 </toast>
 "@
 
@@ -126,30 +184,45 @@ try {{
     $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
     $xml.LoadXml($template)
     $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-    $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("智能提醒器")
+    
+    # 设置通知属性以确保可见性
+    $toast.Priority = [Windows.UI.Notifications.ToastNotificationPriority]::High
+    $toast.SuppressPopup = $false
+    
+    # 使用简单的自定义AppId，配合background activation避免启动应用
+    $appId = "智能提醒器.ReminderApp"
+    $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId)
     $notifier.Show($toast)
+    
     Write-Output "SUCCESS"
 }} catch {{
-    Write-Error $_.Exception.Message
+    Write-Output "ERROR: $($_.Exception.Message)"
     exit 1
 }}
 '''
 
             result = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-Command", ps_script],
+                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
                 capture_output=True,
                 text=True,
-                timeout=8,
+                timeout=10,
                 creationflags=subprocess.CREATE_NO_WINDOW
             )
 
-            return result.returncode == 0 and "SUCCESS" in result.stdout
+            success = result.returncode == 0 and "SUCCESS" in result.stdout
+            
+            if not success:
+                logger.debug(f"Toast通知详细信息 - 返回码: {result.returncode}")
+                logger.debug(f"Toast通知输出: {result.stdout}")
+                logger.debug(f"Toast通知错误: {result.stderr}")
+
+            return success
 
         except Exception as e:
             logger.error(f"原生Toast通知失败: {e}")
             return False
 
-    def _send_powershell_balloon(self, title: str, message: str, priority: NotificationLevel) -> bool:
+    def _send_powershell_balloon(self, title: str, message: str, priority: NotificationLevel, is_silent: bool = False) -> bool:
         """使用PowerShell气球通知"""
         try:
             # 清理字符串，避免PowerShell注入
@@ -203,7 +276,7 @@ try {{
             logger.error(f"PowerShell气球通知失败: {e}")
             return False
 
-    def _send_console_notification(self, title: str, message: str, priority: NotificationLevel) -> bool:
+    def _send_console_notification(self, title: str, message: str, priority: NotificationLevel, is_silent: bool = False) -> bool:
         """控制台通知（备选方案）"""
         try:
             # 根据优先级设置颜色和符号
@@ -224,21 +297,65 @@ try {{
             print(f"内容: {message}")
             print("-" * 50)
             
-            # 可选：播放系统声音
-            try:
-                import winsound
-                if priority in [NotificationLevel.CRITICAL, NotificationLevel.HIGH]:
-                    winsound.MessageBeep(winsound.MB_ICONHAND)  # 错误音
-                else:
-                    winsound.MessageBeep(winsound.MB_OK)  # 信息音
-            except:
-                pass  # 如果播放声音失败，忽略错误
+            # 🆕 静默模式下不播放系统声音
+            if not is_silent:
+                # 可选：播放系统声音
+                try:
+                    import winsound
+                    if priority in [NotificationLevel.CRITICAL, NotificationLevel.HIGH]:
+                        winsound.MessageBeep(winsound.MB_ICONHAND)  # 错误音
+                    else:
+                        winsound.MessageBeep(winsound.MB_OK)  # 信息音
+                except:
+                    pass  # 如果播放声音失败，忽略错误
                 
             return True
 
         except Exception as e:
             logger.error(f"控制台通知失败: {e}")
             return False
+
+    def _play_notification_sound(self, priority: NotificationLevel):
+        """播放通知声音"""
+        try:
+            import winsound
+            
+            if priority == NotificationLevel.CRITICAL:
+                # 播放错误音
+                winsound.MessageBeep(winsound.MB_ICONHAND)
+            elif priority == NotificationLevel.HIGH:
+                # 播放警告音
+                winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+            else:
+                # 播放信息音
+                winsound.MessageBeep(winsound.MB_OK)
+                
+        except Exception as e:
+            logger.debug(f"声音播放失败: {e}")
+
+    def _send_fallback_dialog(self, title: str, message: str):
+        """发送后备对话框"""
+        try:
+            safe_title = str(title).replace('"', '""')[:100]
+            safe_message = str(message).replace('"', '""')[:300]
+            
+            ps_script = f'''
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.MessageBox]::Show(
+    "{safe_message}",
+    "📢 {safe_title}",
+    [System.Windows.Forms.MessageBoxButtons]::OK,
+    [System.Windows.Forms.MessageBoxIcon]::Information
+)
+'''
+            subprocess.run(
+                ["powershell.exe", "-NoProfile", "-Command", ps_script],
+                capture_output=True,
+                timeout=30,
+                creationflags=subprocess.CREATE_NO_WINDOW
+            )
+        except Exception as e:
+            logger.debug(f"后备对话框失败: {e}")
 
     def test_notification(self) -> bool:
         """测试通知功能"""

@@ -12,10 +12,10 @@ important_reminder = Reminder(
     title="重要约会",
     content="明天上午10点与客户见面",
     priority=NotificationLevel.CRITICAL,
-    trigger_at=TimeZoneUtils.now_utc() + timedelta(minutes=1),
+    trigger_at=TimeZoneUtils.now_utc() + timedelta(minutes=1.5),
     pre_alerts=[
-        PreAlert(timedelta(minutes=3), NotificationLevel.NORMAL, "3分钟后有重要约会"),
-        PreAlert(timedelta(minutes=1), NotificationLevel.HIGH, "1分钟后开始重要约会")
+        PreAlert(timedelta(minutes=1), NotificationLevel.NORMAL, "1分钟后有重要约会"),
+        PreAlert(timedelta(seconds=30), NotificationLevel.HIGH, "半分钟后开始重要约会")
     ],
     tags=["重要", "客户"]
 )
@@ -62,4 +62,4 @@ def run_scheduler_demo(db, reminders, duration_minutes=5):
         scheduler.stop()
         print("调度器已停止")
 
-run_scheduler_demo(db, [important_reminder])
+# run_scheduler_demo(db, [important_reminder])

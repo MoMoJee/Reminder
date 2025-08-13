@@ -102,6 +102,32 @@ class ReminderCLI:
         test_parser = subparsers.add_parser('test', help='测试通知功能')
         test_parser.set_defaults(func=self.test_notification)
 
+        # 通知过滤管理
+        filter_parser = subparsers.add_parser('filter', help='通知过滤管理')
+        filter_subparsers = filter_parser.add_subparsers(title='过滤操作', dest='filter_action')
+        
+        # 查看过滤状态
+        filter_status_parser = filter_subparsers.add_parser('status', help='查看过滤状态')
+        filter_status_parser.set_defaults(func=self.show_filter_status)
+        
+        # 设置过滤等级
+        filter_level_parser = filter_subparsers.add_parser('level', help='设置过滤等级')
+        filter_level_parser.add_argument('min_level', 
+                                       choices=['critical', 'high', 'normal', 'low', 'debug'],
+                                       help='最低通知等级')
+        filter_level_parser.set_defaults(func=self.set_filter_level)
+        
+        # 设置过滤行为
+        filter_behavior_parser = filter_subparsers.add_parser('behavior', help='设置过滤行为')
+        filter_behavior_parser.add_argument('behavior',
+                                          choices=['ignore', 'silent', 'queue', 'log_only'],
+                                          help='被过滤通知的处理方式')
+        filter_behavior_parser.set_defaults(func=self.set_filter_behavior)
+        
+        # 清理过滤队列
+        filter_cleanup_parser = filter_subparsers.add_parser('cleanup', help='清理过期的过滤通知')
+        filter_cleanup_parser.set_defaults(func=self.cleanup_filter_queue)
+
         return parser
 
     def create_reminder(self, args):
@@ -432,3 +458,90 @@ class ReminderCLI:
                 return timedelta(minutes=minutes)
         except ValueError:
             return None
+
+    def show_filter_status(self, args):
+        """显示通知过滤器状态"""
+        if not self.scheduler:
+            print("错误: 调度器未运行，无法获取过滤器状态")
+            return
+
+        status = self.scheduler.get_notification_filter_status()
+        
+        print("🎯 通知过滤器状态")
+        print("=" * 40)
+        print(f"状态: {'启用' if status['enabled'] else '禁用'}")
+        print(f"最低等级: {status['current_min_level']}")
+        print(f"过滤行为: {status['filtered_behavior']}")
+        
+        if status['queue_total'] > 0:
+            print(f"\n📋 过滤队列状态:")
+            print(f"总数: {status['queue_total']}")
+            print(f"过期数: {status['queue_expired']}")
+            print(f"最大保留时间: {status['queue_max_age_hours']} 小时")
+            
+            if status['queue_by_level']:
+                print("按等级分布:")
+                for level, count in status['queue_by_level'].items():
+                    print(f"  {level}: {count}")
+        else:
+            print("\n📋 过滤队列: 空")
+
+    def set_filter_level(self, args):
+        """设置通知过滤等级"""
+        if not self.scheduler:
+            print("错误: 调度器未运行，无法设置过滤等级")
+            return
+
+        # 解析等级
+        level_map = {
+            'critical': NotificationLevel.CRITICAL,
+            'high': NotificationLevel.HIGH,
+            'normal': NotificationLevel.NORMAL,
+            'low': NotificationLevel.LOW,
+            'debug': NotificationLevel.DEBUG
+        }
+        
+        new_level = level_map[args.min_level]
+        
+        # 更新过滤等级
+        reprocessed_count = self.scheduler.update_notification_filter_level(new_level)
+        
+        print(f"✅ 通知过滤等级已更新为: {new_level.name}")
+        
+        if reprocessed_count > 0:
+            print(f"📤 重新发送了 {reprocessed_count} 个排队通知")
+
+    def set_filter_behavior(self, args):
+        """设置通知过滤行为"""
+        if not self.scheduler:
+            print("错误: 调度器未运行，无法设置过滤行为")
+            return
+
+        # 设置过滤行为
+        self.scheduler.set_notification_filter_behavior(args.behavior)
+        
+        print(f"✅ 通知过滤行为已更新为: {args.behavior}")
+        
+        # 显示行为说明
+        behavior_descriptions = {
+            'ignore': '完全忽略被过滤的通知',
+            'silent': '静默发送被过滤的通知（无声音）',
+            'queue': '将被过滤的通知加入队列，等待过滤等级改变后重新发送',
+            'log_only': '只记录被过滤的通知到日志，不发送'
+        }
+        
+        if args.behavior in behavior_descriptions:
+            print(f"📝 说明: {behavior_descriptions[args.behavior]}")
+
+    def cleanup_filter_queue(self, args):
+        """清理过期的过滤通知队列"""
+        if not self.scheduler:
+            print("错误: 调度器未运行，无法清理过滤队列")
+            return
+
+        cleaned_count = self.scheduler.cleanup_filtered_notifications()
+        
+        if cleaned_count > 0:
+            print(f"🧹 清理了 {cleaned_count} 个过期的过滤通知")
+        else:
+            print("✅ 没有需要清理的过期通知")

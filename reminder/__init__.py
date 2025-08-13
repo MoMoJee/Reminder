@@ -27,6 +27,12 @@ except ImportError:
     QuietHoursManager = None
 
 try:
+    from .notification_filter import NotificationLevelFilter, FilteredBehavior
+except ImportError:
+    NotificationLevelFilter = None
+    FilteredBehavior = None
+
+try:
     from .win11_notifier import Windows11Notifier
 except ImportError:
     Windows11Notifier = None
