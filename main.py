@@ -2,17 +2,19 @@
 智能提醒器 - 主程序入口
 M1版本：基础调度引擎 + SQLite存储 + Windows Toast通知 + CLI管理
 TODO config 中的 log 等配置不生效，确认一下究竟哪些是有效的
-TODO 运行 CIL 的时候，不管是不是运行守护进程，都会运行一次。
-TODO 守护进程的检查很玄学。我开启一个守护，那我就没法在这个命令行中create。但是我在另一个命令行中向数据库写入提醒，守护程序察觉不到，得重启。
+✅ FIXED: CLI模式现在不会启动调度器，只用于管理数据
+✅ FIXED: 进程锁机制防止多个守护进程运行，数据库变化监听让守护进程能检测到外部变化
 """
 
 import signal
 import sys
 import time
 import threading
+from typing import Optional
 from pathlib import Path
 
 from reminder import ReminderDatabase, WindowsNotifier, SchedulerEngine, ReminderCLI
+from reminder.process_manager import ProcessManager
 
 # 设置日志
 from logger import logger
@@ -21,10 +23,11 @@ class ReminderApp:
     """提醒器应用主类"""
 
     def __init__(self):
-        self.database = None
-        self.notifier = None
-        self.scheduler = None
-        self.cli = None
+        self.database: Optional[ReminderDatabase] = None
+        self.notifier: Optional[WindowsNotifier] = None
+        self.scheduler: Optional[SchedulerEngine] = None
+        self.cli: Optional[ReminderCLI] = None
+        self.process_manager = ProcessManager()
         self.running = False
 
     def initialize(self):
@@ -56,27 +59,42 @@ class ReminderApp:
 
     def start_daemon(self):
         """启动守护进程模式"""
+        # 检查并获取进程锁
+        if not self.process_manager.acquire_lock():
+            print("错误: 守护进程已在运行")
+            print("使用 'python main.py status' 查看状态")
+            print("使用 'python main.py stop' 停止现有进程")
+            return False
+
         if not self.initialize():
+            self.process_manager.release_lock()
             return False
 
         logger.info("启动提醒器守护进程...")
 
-        # 启动调度器
-        self.scheduler.start()
-        self.running = True
-
-        # 设置信号处理
-        signal.signal(signal.SIGINT, self._signal_handler)
-        signal.signal(signal.SIGTERM, self._signal_handler)
-
-        # 主循环
         try:
-            while self.running:
-                time.sleep(1)
-        except KeyboardInterrupt:
-            logger.info("收到中断信号")
-        finally:
-            self.stop()
+            # 启动调度器
+            if self.scheduler:
+                self.scheduler.start()
+            self.running = True
+
+            # 设置信号处理
+            signal.signal(signal.SIGINT, self._signal_handler)
+            signal.signal(signal.SIGTERM, self._signal_handler)
+
+            # 主循环
+            try:
+                while self.running:
+                    time.sleep(1)
+            except KeyboardInterrupt:
+                logger.info("收到中断信号")
+            finally:
+                self.stop()
+
+        except Exception as e:
+            logger.error(f"守护进程运行异常: {e}")
+            self.process_manager.release_lock()
+            return False
 
         return True
 
@@ -85,15 +103,17 @@ class ReminderApp:
         if not self.initialize():
             return False
 
-        # 启动调度器（后台模式）
-        self.scheduler.start()
-
         try:
-            # 运行CLI命令
-            self.cli.run(args)
-        finally:
-            # 停止调度器
-            self.scheduler.stop()
+            # 运行CLI命令（不启动调度器，CLI只用于管理数据）
+            # 调度器已在initialize中创建，但不会启动
+            if self.cli:
+                self.cli.run(args)
+            else:
+                logger.error("CLI未正确初始化")
+                return False
+        except Exception as e:
+            logger.error(f"CLI命令执行失败: {e}")
+            return False
 
         return True
 
@@ -104,6 +124,9 @@ class ReminderApp:
 
         if self.scheduler:
             self.scheduler.stop()
+
+        # 释放进程锁
+        self.process_manager.release_lock()
 
         logger.info("应用已停止")
 
@@ -121,8 +144,45 @@ def main():
         print("启动提醒器守护进程模式...")
         print("按 Ctrl+C 退出")
         success = app.start_daemon()
+    elif len(sys.argv) >= 2:
+        command = sys.argv[1]
+        
+        if command == "daemon":
+            # 显式启动守护进程
+            print("启动提醒器守护进程模式...")
+            print("按 Ctrl+C 退出")
+            success = app.start_daemon()
+            
+        elif command == "status":
+            # 显示守护进程状态
+            status = app.process_manager.get_daemon_status()
+            if status["running"]:
+                print(f"守护进程正在运行")
+                print(f"  PID: {status['pid']}")
+                print(f"  运行时间: {status['uptime_seconds']} 秒")
+                print(f"  启动时间: {status['start_time']}")
+            else:
+                print("守护进程未运行")
+                if status.get("stale_lock"):
+                    print("检测到过时的锁文件")
+                elif status.get("error"):
+                    print(f"状态检查错误: {status['message']}")
+            success = True
+            
+        elif command == "stop":
+            # 停止守护进程
+            print("正在停止守护进程...")
+            if app.process_manager.stop_daemon():
+                print("守护进程已停止")
+                success = True
+            else:
+                print("停止守护进程失败")
+                success = False
+                
+        else:
+            # 其他参数时启动CLI模式
+            success = app.start_cli()
     else:
-        # 有参数时启动CLI模式
         success = app.start_cli()
 
     sys.exit(0 if success else 1)

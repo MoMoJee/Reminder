@@ -10,6 +10,7 @@ from .database import ReminderDatabase
 from .improved_notifier import ImprovedWindowsNotifier as WindowsNotifier
 from .notification_filter import NotificationLevelFilter
 from .timezone_utils import TimeZoneUtils
+from .database_watcher import DatabaseChangeNotifier
 
 from logger import logger
 
@@ -36,6 +37,9 @@ class SchedulerEngine:
         # 睡眠控制
         self.wake_event = threading.Event()
 
+        # 数据库变化监听器
+        self.db_change_notifier = DatabaseChangeNotifier()
+
         logger.info("调度引擎初始化完成")
 
     def start(self):
@@ -45,6 +49,10 @@ class SchedulerEngine:
             return
 
         self.running = True
+        
+        # 启动数据库变化监听
+        self.db_change_notifier.setup_watcher(self.db.db_path)
+        
         self.thread = threading.Thread(target=self._run_loop, daemon=True)
         self.thread.start()
 
@@ -60,6 +68,9 @@ class SchedulerEngine:
 
         self.running = False
         self.wake_event.set()  # 唤醒主循环
+
+        # 停止数据库监听
+        self.db_change_notifier.stop_watcher()
 
         if self.thread and self.thread.is_alive():
             self.thread.join(timeout=5)
@@ -131,6 +142,12 @@ class SchedulerEngine:
 
         while self.running:
             try:
+                # 检查数据库变化
+                if self.db_change_notifier.has_reload_request():
+                    logger.info("检测到数据库变化，重新加载提醒")
+                    self._reload_reminders()
+                    self.db_change_notifier.clear_reload_requests()
+
                 # 处理到期的提醒
                 self._process_due_reminders()
 

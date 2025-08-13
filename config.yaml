@@ -1,6 +1,6 @@
 app:
   name: 智能提醒器
-  version: 0.1.2
+  version: 0.1.3
   author: MoMoJee
   startup_delay: 5
 database:
