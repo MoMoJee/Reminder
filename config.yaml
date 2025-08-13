@@ -10,13 +10,13 @@ database:
 notifications:
   default_level: NORMAL
   win11_integration: true
-  windows_toast_enabled: false
+  windows_toast_enabled: true
   powershell_fallback: true
   persistent_critical: true
   group_by_tag: true
   level_filter:
     enabled: true
-    min_level: NORMAL
+    min_level: CRITICAL
     filtered_behavior: silent
     queue_max_age_hours: 24
   duration_by_priority:
@@ -35,7 +35,7 @@ quiet_hours:
   weekdays:
     night:
       start: '22:00'
-      end: '07:00'
+      end: 07:00
       level_threshold: HIGH
     lunch:
       start: '12:00'
@@ -44,7 +44,7 @@ quiet_hours:
   weekends:
     night:
       start: '23:00'
-      end: '09:00'
+      end: 09:00
       level_threshold: HIGH
     afternoon:
       start: '14:00'

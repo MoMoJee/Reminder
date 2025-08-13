@@ -10,8 +10,11 @@ try:
     from concurrent_log_handler import ConcurrentRotatingFileHandler
     USE_CONCURRENT_HANDLER = True
 except ImportError:
-    from logging.handlers import RotatingFileHandler
+    ConcurrentRotatingFileHandler = None
     USE_CONCURRENT_HANDLER = False
+
+# 导入标准的RotatingFileHandler
+from logging.handlers import RotatingFileHandler
 
 
 class ProjectLogger:
@@ -35,16 +38,19 @@ class ProjectLogger:
         # 获取项目根目录
         self.project_root = self._get_project_root()
 
+        # 尝试加载配置
+        self._load_config()
+
         # 创建logs目录
         self.logs_dir = self.project_root / "logs"
         self.logs_dir.mkdir(exist_ok=True)
 
-        # 设置日志文件路径
-        self.log_file = self.logs_dir / 'reminder.log'
+        # 设置日志文件路径（使用配置中的文件名）
+        self.log_file = self.logs_dir / self.config_file_name
 
         # 创建根日志器
         self.logger = logging.getLogger("ReminderLogger")
-        self.logger.setLevel(logging.DEBUG)
+        self.logger.setLevel(getattr(logging, self.config_level.upper(), logging.INFO))
 
         # 防止重复添加handler
         if not self.logger.handlers:
@@ -52,6 +58,50 @@ class ProjectLogger:
 
         # 设置日志格式
         self._setup_formatter()
+
+    def _load_config(self):
+        """加载日志配置"""
+        try:
+            # 尝试导入配置管理器（避免循环导入）
+            config_file = self.project_root / "config.yaml"
+            if config_file.exists():
+                import yaml
+                with open(config_file, 'r', encoding='utf-8') as f:
+                    config_data = yaml.safe_load(f) or {}
+                
+                logging_config = config_data.get('logging', {})
+                self.config_level = logging_config.get('level', 'INFO')
+                self.config_file_name = logging_config.get('file', 'reminder.log')
+                self.config_max_size = logging_config.get('max_size', '10MB')
+                self.config_backup_count = logging_config.get('backup_count', 5)
+            else:
+                self._set_default_config()
+        except Exception:
+            # 如果配置加载失败，使用默认值
+            self._set_default_config()
+
+    def _set_default_config(self):
+        """设置默认配置"""
+        self.config_level = 'INFO'
+        self.config_file_name = 'reminder.log'
+        self.config_max_size = '10MB'
+        self.config_backup_count = 5
+
+    def _parse_size_string(self, size_str: str) -> int:
+        """解析大小字符串为字节数"""
+        size_str = size_str.upper()
+        if size_str.endswith('MB'):
+            return int(size_str[:-2]) * 1024 * 1024
+        elif size_str.endswith('KB'):
+            return int(size_str[:-2]) * 1024
+        elif size_str.endswith('B'):
+            return int(size_str[:-1])
+        else:
+            # 默认假设是MB
+            try:
+                return int(size_str) * 1024 * 1024
+            except:
+                return 10 * 1024 * 1024  # 默认10MB
     @staticmethod
     def _get_project_root() -> Path:
         """获取项目根目录"""
@@ -69,26 +119,30 @@ class ProjectLogger:
 
     def _add_handlers(self):
         """添加日志处理器"""
+        # 解析文件大小
+        max_bytes = self._parse_size_string(self.config_max_size)
+        
         # 文件处理器 - 带日志截断功能
-        if USE_CONCURRENT_HANDLER:
+        if USE_CONCURRENT_HANDLER and ConcurrentRotatingFileHandler:
             file_handler = ConcurrentRotatingFileHandler(
                 filename=str(self.log_file),
-                maxBytes=1 * 1024 * 1024,  # 1MB
-                backupCount=10,  # 保留10个备份文件
+                maxBytes=max_bytes,
+                backupCount=self.config_backup_count,
                 encoding='utf-8'
             )
         else:
             file_handler = RotatingFileHandler(
                 filename=str(self.log_file),
-                maxBytes=1 * 1024 * 1024,  # 1MB
-                backupCount=10,  # 保留10个备份文件
+                maxBytes=max_bytes,
+                backupCount=self.config_backup_count,
                 encoding='utf-8'
             )
         file_handler.setLevel(logging.DEBUG)
 
         # 控制台处理器
         console_handler = logging.StreamHandler(sys.stdout)
-        console_handler.setLevel(logging.INFO)
+        console_level = getattr(logging, self.config_level.upper(), logging.INFO)
+        console_handler.setLevel(console_level)
 
         self.logger.addHandler(file_handler)
         self.logger.addHandler(console_handler)

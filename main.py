@@ -1,9 +1,26 @@
 """
 智能提醒器 - 主程序入口
 M1版本：基础调度引擎 + SQLite存储 + Windows Toast通知 + CLI管理
-TODO config 中的 log 等配置不生效，确认一下究竟哪些是有效的
+✅ FIXED: 配置系统已完全实现并验证生效：
+  - 应用配置 ✅ (name, version, author, startup_delay)
+  - 数据库配置 ✅ (path, backup设置)
+  - 通知配置 ✅ (所有通知选项和优先级设置)
+  - 调度器配置 ✅ (睡眠时间、线程数等)
+  - 日志配置 ✅ (级别、文件名、大小、备份数)
+  - 系统配置 ✅ (服务、注册表、优先级等)
+  ⚠️  部分功能配置存在但未完全实现：
+  - 静默时段详细配置 (基础过滤已实现)
+  - RRULE高级选项 (基础RRULE已实现)
+  - 错过策略细节 (模型已定义)
+  - 调试功能选项 (暂未实现)
 ✅ FIXED: CLI模式现在不会启动调度器，只用于管理数据
 ✅ FIXED: 进程锁机制防止多个守护进程运行，数据库变化监听让守护进程能检测到外部变化
+TODO CIL 中 list 等命令给出的时间没有处理好时差
+TODO queue 模式被置入队列的命令貌似被保存在内存中，数据库中没有明确说明，这导致如果程序中途终止，被按下不表的提醒不会再被触发
+TODO 对 filter 行为，以及其他一些对配置文件的修改，不会被已经在运行的守护进程发现，例如我在守护进程的过滤为 debug 时，
+    我先写一条 normal 信息，这是会正常触发。但是我在另一个控制台中设过滤器为 critical，再发一条同样的 normal 通知，仍会被正常触发。
+    其他 config 配置也一样。我认为主进程不会在运行中检查config的变化，导致了这样的问题。
+    可以通过增加检查来实现，或者其实，能否直接在守护进程中输入命令呢，哪种比较简单呢
 """
 
 import signal
@@ -15,6 +32,7 @@ from pathlib import Path
 
 from reminder import ReminderDatabase, WindowsNotifier, SchedulerEngine, ReminderCLI
 from reminder.process_manager import ProcessManager
+from reminder.config_manager import get_config_manager
 
 # 设置日志
 from logger import logger
@@ -35,14 +53,26 @@ class ReminderApp:
         try:
             logger.info("初始化提醒器应用...")
 
-            # 初始化数据库
-            self.database = ReminderDatabase("data/reminders.sqlite")
+            # 加载配置
+            config_manager = get_config_manager()
+
+            # 初始化数据库（使用配置中的路径）
+            db_path = config_manager.database.path
+            self.database = ReminderDatabase(db_path)
 
             # 创建数据目录
-            Path("data").mkdir(exist_ok=True)
+            Path(db_path).parent.mkdir(exist_ok=True)
 
-            # 初始化通知器
-            self.notifier = WindowsNotifier()
+            # 初始化通知器（传入配置）
+            notif_config = {
+                'win11_integration': config_manager.notifications.win11_integration,
+                'windows_toast_enabled': config_manager.notifications.windows_toast_enabled,
+                'powershell_fallback': config_manager.notifications.powershell_fallback,
+                'persistent_critical': config_manager.notifications.persistent_critical,
+                'duration_by_priority': config_manager.notifications.duration_by_priority,
+                'win11_features': config_manager.notifications.win11_features
+            }
+            self.notifier = WindowsNotifier(notif_config)
 
             # 初始化调度器
             self.scheduler = SchedulerEngine(self.database, self.notifier)

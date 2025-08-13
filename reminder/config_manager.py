@@ -1,0 +1,259 @@
+"""
+配置管理器 - 统一处理配置文件加载和验证
+"""
+
+import yaml
+from pathlib import Path
+from typing import Dict, Any, Optional
+from dataclasses import dataclass
+
+from logger import logger
+
+@dataclass
+class AppConfig:
+    """应用配置"""
+    name: str = "智能提醒器"
+    version: str = "0.1.3"
+    author: str = "MoMoJee"
+    startup_delay: int = 5
+
+@dataclass
+class DatabaseConfig:
+    """数据库配置"""
+    path: str = "data/reminders.sqlite"
+    backup_enabled: bool = True
+    backup_interval: str = "24h"
+
+@dataclass
+class NotificationConfig:
+    """通知配置"""
+    default_level: str = "NORMAL"
+    win11_integration: bool = True
+    windows_toast_enabled: bool = False
+    powershell_fallback: bool = True
+    persistent_critical: bool = True
+    group_by_tag: bool = True
+    duration_by_priority: Optional[Dict[str, int]] = None
+    win11_features: Optional[Dict[str, bool]] = None
+
+    def __post_init__(self):
+        if self.duration_by_priority is None:
+            self.duration_by_priority = {
+                "CRITICAL": 30,
+                "HIGH": 20,
+                "NORMAL": 10,
+                "LOW": 8,
+                "DEBUG": 5
+            }
+        if self.win11_features is None:
+            self.win11_features = {
+                "quick_actions": True,
+                "adaptive_layout": True,
+                "focus_assist_aware": True,
+                "notification_sounds": True
+            }
+
+@dataclass
+class SchedulerConfig:
+    """调度器配置"""
+    max_sleep_duration: int = 3600
+    min_sleep_duration: float = 0.1
+    reload_on_startup: bool = True
+    rrule_calculation_threads: int = 2
+
+@dataclass
+class LoggingConfig:
+    """日志配置"""
+    level: str = "INFO"
+    file: str = "reminder.log"
+    max_size: str = "10MB"
+    backup_count: int = 5
+    detailed_logging: Optional[Dict[str, bool]] = None
+
+    def __post_init__(self):
+        if self.detailed_logging is None:
+            self.detailed_logging = {
+                "rrule_calculation": False,
+                "notification_delivery": True,
+                "quiet_hours_logic": True
+            }
+
+@dataclass
+class SystemConfig:
+    """系统配置"""
+    windows_service: bool = False
+    startup_registry: bool = False
+    process_priority: str = "BELOW_NORMAL"
+    windows_features: Optional[Dict[str, bool]] = None
+
+    def __post_init__(self):
+        if self.windows_features is None:
+            self.windows_features = {
+                "focus_assist_detection": True,
+                "battery_saver_detection": True,
+                "presentation_mode_detection": True
+            }
+
+class ConfigManager:
+    """配置管理器"""
+
+    def __init__(self, config_path: str = "config.yaml"):
+        self.config_path = Path(config_path)
+        self._raw_config: Dict[str, Any] = {}
+        
+        # 初始化为默认值，确保不为None
+        self._app_config = AppConfig()
+        self._database_config = DatabaseConfig()
+        self._notification_config = NotificationConfig()
+        self._scheduler_config = SchedulerConfig()
+        self._logging_config = LoggingConfig()
+        self._system_config = SystemConfig()
+        
+        self.load_config()
+
+    def load_config(self) -> bool:
+        """加载配置文件"""
+        try:
+            if not self.config_path.exists():
+                logger.warning(f"配置文件不存在: {self.config_path}，使用默认配置")
+                self._raw_config = {}
+                self._init_default_configs()
+                return False
+
+            with open(self.config_path, 'r', encoding='utf-8') as f:
+                self._raw_config = yaml.safe_load(f) or {}
+
+            self._init_configs_from_raw()
+            logger.info(f"配置文件加载成功: {self.config_path}")
+            return True
+
+        except Exception as e:
+            logger.error(f"加载配置文件失败: {e}")
+            self._raw_config = {}
+            self._init_default_configs()
+            return False
+
+    def _init_default_configs(self):
+        """初始化默认配置"""
+        self._app_config = AppConfig()
+        self._database_config = DatabaseConfig()
+        self._notification_config = NotificationConfig()
+        self._scheduler_config = SchedulerConfig()
+        self._logging_config = LoggingConfig()
+        self._system_config = SystemConfig()
+
+    def _init_configs_from_raw(self):
+        """从原始配置数据初始化各个配置对象"""
+        # App配置
+        app_data = self._raw_config.get('app', {})
+        self._app_config = AppConfig(
+            name=app_data.get('name', AppConfig.name),
+            version=app_data.get('version', AppConfig.version),
+            author=app_data.get('author', AppConfig.author),
+            startup_delay=app_data.get('startup_delay', AppConfig.startup_delay)
+        )
+
+        # Database配置
+        db_data = self._raw_config.get('database', {})
+        self._database_config = DatabaseConfig(
+            path=db_data.get('path', DatabaseConfig.path),
+            backup_enabled=db_data.get('backup_enabled', DatabaseConfig.backup_enabled),
+            backup_interval=db_data.get('backup_interval', DatabaseConfig.backup_interval)
+        )
+
+        # Notification配置
+        notif_data = self._raw_config.get('notifications', {})
+        self._notification_config = NotificationConfig(
+            default_level=notif_data.get('default_level', NotificationConfig.default_level),
+            win11_integration=notif_data.get('win11_integration', NotificationConfig.win11_integration),
+            windows_toast_enabled=notif_data.get('windows_toast_enabled', NotificationConfig.windows_toast_enabled),
+            powershell_fallback=notif_data.get('powershell_fallback', NotificationConfig.powershell_fallback),
+            persistent_critical=notif_data.get('persistent_critical', NotificationConfig.persistent_critical),
+            group_by_tag=notif_data.get('group_by_tag', NotificationConfig.group_by_tag),
+            duration_by_priority=notif_data.get('duration_by_priority', NotificationConfig().duration_by_priority),
+            win11_features=notif_data.get('win11_features', NotificationConfig().win11_features)
+        )
+
+        # Scheduler配置
+        sched_data = self._raw_config.get('scheduler', {})
+        self._scheduler_config = SchedulerConfig(
+            max_sleep_duration=sched_data.get('max_sleep_duration', SchedulerConfig.max_sleep_duration),
+            min_sleep_duration=sched_data.get('min_sleep_duration', SchedulerConfig.min_sleep_duration),
+            reload_on_startup=sched_data.get('reload_on_startup', SchedulerConfig.reload_on_startup),
+            rrule_calculation_threads=sched_data.get('rrule_calculation_threads', SchedulerConfig.rrule_calculation_threads)
+        )
+
+        # Logging配置
+        log_data = self._raw_config.get('logging', {})
+        self._logging_config = LoggingConfig(
+            level=log_data.get('level', LoggingConfig.level),
+            file=log_data.get('file', LoggingConfig.file),
+            max_size=log_data.get('max_size', LoggingConfig.max_size),
+            backup_count=log_data.get('backup_count', LoggingConfig.backup_count),
+            detailed_logging=log_data.get('detailed_logging', LoggingConfig().detailed_logging)
+        )
+
+        # System配置
+        sys_data = self._raw_config.get('system', {})
+        self._system_config = SystemConfig(
+            windows_service=sys_data.get('windows_service', SystemConfig.windows_service),
+            startup_registry=sys_data.get('startup_registry', SystemConfig.startup_registry),
+            process_priority=sys_data.get('process_priority', SystemConfig.process_priority),
+            windows_features=sys_data.get('windows_features', SystemConfig().windows_features)
+        )
+
+    @property
+    def app(self) -> AppConfig:
+        """获取应用配置"""
+        return self._app_config
+
+    @property
+    def database(self) -> DatabaseConfig:
+        """获取数据库配置"""
+        return self._database_config
+
+    @property
+    def notifications(self) -> NotificationConfig:
+        """获取通知配置"""
+        return self._notification_config
+
+    @property
+    def scheduler(self) -> SchedulerConfig:
+        """获取调度器配置"""
+        return self._scheduler_config
+
+    @property
+    def logging(self) -> LoggingConfig:
+        """获取日志配置"""
+        return self._logging_config
+
+    @property
+    def system(self) -> SystemConfig:
+        """获取系统配置"""
+        return self._system_config
+
+    def get_raw_config(self) -> Dict[str, Any]:
+        """获取原始配置数据"""
+        return self._raw_config.copy()
+
+    def reload_config(self) -> bool:
+        """重新加载配置"""
+        return self.load_config()
+
+# 全局配置实例
+_global_config_manager: Optional[ConfigManager] = None
+
+def get_config_manager() -> ConfigManager:
+    """获取全局配置管理器实例"""
+    global _global_config_manager
+    if _global_config_manager is None:
+        _global_config_manager = ConfigManager()
+    return _global_config_manager
+
+def reload_global_config():
+    """重新加载全局配置"""
+    global _global_config_manager
+    if _global_config_manager:
+        _global_config_manager.reload_config()
+    else:
+        _global_config_manager = ConfigManager()

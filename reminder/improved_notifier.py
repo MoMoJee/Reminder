@@ -3,13 +3,9 @@
 专门解决win10toast库的问题和WPARAM错误
 """
 
-import logging
 import subprocess
-import sys
-import os
 import time
-import tempfile
-from typing import Optional
+from typing import Optional, Dict, Any
 from datetime import datetime
 
 from .models import Reminder, NotificationResult, NotificationLevel
@@ -21,18 +17,67 @@ class ImprovedWindowsNotifier:
     避免win10toast的pkg_resources警告和WPARAM错误
     """
 
-    def __init__(self):
+    def __init__(self, config: Optional[Dict[str, Any]] = None):
+        self.config = self._load_config(config)
         self.notification_method = self._detect_best_method()
         logger.info(f"通知器初始化完成，使用方法: {self.notification_method}")
 
+    def _load_config(self, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """加载通知配置"""
+        if config:
+            return config
+        
+        # 从配置文件加载
+        try:
+            from .config_manager import get_config_manager
+            config_manager = get_config_manager()
+            notif_config = config_manager.notifications
+            
+            return {
+                'win11_integration': notif_config.win11_integration,
+                'windows_toast_enabled': notif_config.windows_toast_enabled,
+                'powershell_fallback': notif_config.powershell_fallback,
+                'persistent_critical': notif_config.persistent_critical,
+                'duration_by_priority': notif_config.duration_by_priority,
+                'win11_features': notif_config.win11_features
+            }
+        except Exception as e:
+            logger.warning(f"加载通知配置失败，使用默认配置: {e}")
+            return {
+                'win11_integration': True,
+                'windows_toast_enabled': False,
+                'powershell_fallback': True,
+                'persistent_critical': True,
+                'duration_by_priority': {
+                    'CRITICAL': 30,
+                    'HIGH': 20,
+                    'NORMAL': 10,
+                    'LOW': 8,
+                    'DEBUG': 5
+                },
+                'win11_features': {
+                    'quick_actions': True,
+                    'adaptive_layout': True,
+                    'focus_assist_aware': True,
+                    'notification_sounds': True
+                }
+            }
+
     def _detect_best_method(self) -> str:
         """检测最佳通知方法"""
+        # 检查配置是否禁用了某些方法
+        if not self.config.get('windows_toast_enabled', False):
+            # 如果明确禁用了Toast，跳过检查
+            if self.config.get('powershell_fallback', True) and self._check_powershell_support():
+                return "powershell"
+            return "console"
+        
         # 1. 检查是否可以使用Windows 10/11的原生Toast通知
-        if self._check_native_toast_support():
+        if self.config.get('win11_integration', True) and self._check_native_toast_support():
             return "native_toast"
         
         # 2. 检查PowerShell可用性
-        if self._check_powershell_support():
+        if self.config.get('powershell_fallback', True) and self._check_powershell_support():
             return "powershell"
             
         # 3. 最后的备选方案
