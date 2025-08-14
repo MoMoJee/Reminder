@@ -143,7 +143,7 @@ class ReminderCLI:
         
         # 清理过滤队列
         filter_cleanup_parser = filter_subparsers.add_parser('cleanup', help='清理过期的过滤通知')
-        filter_cleanup_parser.set_defaults(func=self.cleanup_filter_queue)
+        filter_cleanup_parser.set_defaults(func=self.cleanup_queue)  # 和 queue_cleanup_parser 清理是同一个函数
 
         return parser
 
@@ -510,7 +510,7 @@ class ReminderCLI:
             print(f"获取队列状态失败: {e}")
     
     def restore_queue_notifications(self, args):
-        """恢复队列中的通知"""
+        """恢复队列中的通知（智能恢复，考虑当前过滤状态）"""
         try:
             from reminder.notification_filter import NotificationLevelFilter
             from reminder.database import ReminderDatabase
@@ -518,40 +518,84 @@ class ReminderCLI:
             db = ReminderDatabase("data/reminders.sqlite")
             filter_obj = NotificationLevelFilter("config.yaml", db)
             
+            # 获取当前队列状态
+            queued_items = db.get_queue_items('filtered')
+            if not queued_items:
+                print("📋 队列为空，无需恢复")
+                return
+            
+            print(f"📋 发现 {len(queued_items)} 个队列通知")
+            print(f"🎯 当前过滤级别: {filter_obj.config.min_level.name}")
+            
+            # 分析哪些可以恢复
+            can_restore = []
+            will_be_filtered = []
+            
+            for item in queued_items:
+                queue_data = item.get('queue_data', {})
+                original_level_str = queue_data.get('original_level', 'DEBUG')
+                
+                try:
+                    from reminder.models import NotificationLevel
+                    original_level = NotificationLevel[original_level_str]
+                    
+                    if original_level <= filter_obj.config.min_level:
+                        can_restore.append((item, original_level))
+                    else:
+                        will_be_filtered.append((item, original_level))
+                except:
+                    continue
+            
+            print(f"[√] 可以恢复: {len(can_restore)} 个")
+            print(f"⚠️  仍会被过滤: {len(will_be_filtered)} 个")
+            
+            if will_be_filtered:
+                print("\n⚠️  警告: 以下通知在当前过滤级别下仍会被过滤:")
+                for item, level in will_be_filtered:
+                    reminder = db.get_reminder(item['reminder_id'])
+                    title = reminder.title if reminder else "未知"
+                    print(f"   - {title} ({level.name})")
+                
+                response = input("\n是否继续恢复所有通知？(y/N): ").strip().lower()
+                if response not in ['y', 'yes']:
+                    print("❌ 恢复操作已取消")
+                    return
+            
+            # 执行恢复
             restored_count = filter_obj.restore_filtered_notifications()
             
             if restored_count > 0:
-                print(f"成功恢复了 {restored_count} 个队列通知")
+                print(f"🎉 成功恢复了 {restored_count} 个队列通知")
+                if will_be_filtered:
+                    print("⚠️  注意: 某些通知可能会根据当前过滤设置被重新过滤")
             else:
-                print("没有可恢复的队列通知")
+                print("❌ 没有恢复任何通知")
                 
         except Exception as e:
             print(f"恢复队列通知失败: {e}")
     
     def cleanup_queue(self, args):
-        """清理过期队列项目"""
+        """清理过期队列项目（统一清理数据库和内存队列）"""
         try:
             from reminder.database import ReminderDatabase
             
+            # 清理数据库队列
             db = ReminderDatabase("data/reminders.sqlite")
             db.cleanup_expired_queue_items()
-            print("队列清理完成")
             
+            # 如果调度器运行中，也清理内存队列
+            memory_cleaned = 0
+            if self.scheduler and hasattr(self.scheduler, 'cleanup_filtered_notifications'):
+                memory_cleaned = self.scheduler.cleanup_filtered_notifications()
+            
+            print("[√] 数据库队列清理完成")
+            if memory_cleaned > 0:
+                print(f"🧹 内存队列清理了 {memory_cleaned} 个过期项目")
+            else:
+                print("📋 内存队列无需清理")
+                
         except Exception as e:
             print(f"清理队列失败: {e}")
-
-    def cleanup_filter_queue(self, args):
-        """清理过期的过滤通知队列"""
-        if not self.scheduler:
-            print("错误: 调度器未运行，无法清理过滤队列")
-            return
-
-        cleaned_count = self.scheduler.cleanup_filtered_notifications()
-
-        if cleaned_count > 0:
-            print(f"🧹 清理了 {cleaned_count} 个过期的过滤通知")
-        else:
-            print("✅ 没有需要清理的过期通知")
 
     def show_filter_status(self, args):
         """显示通知过滤器状态"""
@@ -600,7 +644,7 @@ class ReminderCLI:
         # 更新过滤等级
         reprocessed_count = self.scheduler.update_notification_filter_level(new_level)
 
-        print(f"✅ 通知过滤等级已更新为: {new_level.name}")
+        print(f"[√] 通知过滤等级已更新为: {new_level.name}")
 
         if reprocessed_count > 0:
             print(f"📤 重新发送了 {reprocessed_count} 个排队通知")
@@ -614,7 +658,7 @@ class ReminderCLI:
         # 设置过滤行为
         self.scheduler.set_notification_filter_behavior(args.behavior)
 
-        print(f"✅ 通知过滤行为已更新为: {args.behavior}")
+        print(f"[√] 通知过滤行为已更新为: {args.behavior}")
 
         # 显示行为说明
         behavior_descriptions = {

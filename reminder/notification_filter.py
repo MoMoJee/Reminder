@@ -49,6 +49,10 @@ class NotificationLevelFilter:
         # 被过滤的通知队列
         self.filtered_queue: List[FilteredNotification] = []
         
+        # 恢复模式：在恢复期间暂时允许所有通知通过
+        self._restore_mode = False
+        self._restored_ids = set()  # 记录刚恢复的通知ID，避免重复过滤
+        
         logger.info(f"通知过滤器初始化: 最低等级={self.config.min_level.name}, 行为={self.config.filtered_behavior.value}")
     
     def reload_config(self):
@@ -160,6 +164,14 @@ class NotificationLevelFilter:
         # 检查通知等级是否满足最低要求
         return reminder.priority <= self.config.min_level
     
+    def should_allow_notification_by_level(self, level: NotificationLevel) -> bool:
+        """根据通知级别检查是否应该被允许"""
+        if not self.config.enabled:
+            return True
+            
+        # 检查通知等级是否满足最低要求
+        return level <= self.config.min_level
+    
     def process_notification(self, reminder: Reminder) -> Dict[str, Any]:
         """
         处理通知请求
@@ -170,6 +182,17 @@ class NotificationLevelFilter:
             - action: str - 处理动作
             - modified_reminder: Optional[Reminder] - 修改后的提醒对象（用于静默通知）
         """
+        # 恢复模式：如果是刚恢复的通知，允许通过
+        if self._restore_mode or reminder.id in self._restored_ids:
+            if reminder.id in self._restored_ids:
+                self._restored_ids.remove(reminder.id)  # 移除已处理的ID
+                logger.info(f"恢复通知直接通过: {reminder.id}")
+            return {
+                'allow': True,
+                'action': 'restored',
+                'modified_reminder': reminder
+            }
+        
         if not self.config.enabled:
             return {
                 'allow': True,
@@ -404,6 +427,7 @@ class NotificationLevelFilter:
         try:
             queued_items = self.database.get_queue_items('filtered')
             restored_count = 0
+            restored_ids = []
             
             for item in queued_items:
                 try:
@@ -420,6 +444,16 @@ class NotificationLevelFilter:
                     # 从队列中移除
                     self.database.remove_from_queue(reminder.id, 'filtered')
                     
+                    # 重新激活提醒（如果已完成）
+                    if reminder.status.value == 'completed':
+                        reminder.status = ReminderStatus.ACTIVE
+                        reminder.next_trigger = TimeZoneUtils.now_utc()  # 立即触发
+                        self.database.save_reminder(reminder)
+                        logger.info(f"重新激活已完成的提醒: {reminder.id}")
+                        
+                        # 标记为恢复的通知，避免被重新过滤
+                        restored_ids.append(reminder.id)
+                    
                     # 从内存队列中移除
                     self.filtered_queue = [
                         f for f in self.filtered_queue 
@@ -431,7 +465,13 @@ class NotificationLevelFilter:
                 except Exception as e:
                     logger.error(f"手动恢复通知失败 {item['reminder_id']}: {e}")
             
+            # 将恢复的通知ID添加到特殊集合中
+            self._restored_ids.update(restored_ids)
+            
             logger.info(f"手动恢复了 {restored_count} 个队列通知")
+            if restored_ids:
+                logger.info(f"标记 {len(restored_ids)} 个通知为恢复状态，避免重新过滤")
+                
             return restored_count
             
         except Exception as e:

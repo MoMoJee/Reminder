@@ -322,9 +322,79 @@ class SchedulerEngine:
                     loaded_count += 1
 
             logger.info(f"重新加载了 {loaded_count} 个活跃提醒")
+            
+            # 检查队列中是否有可以自动恢复的通知
+            self._check_and_restore_queued_notifications()
 
         except Exception as e:
             logger.error(f"重新加载提醒失败: {e}")
+    
+    def _check_and_restore_queued_notifications(self):
+        """检查并自动恢复队列中符合当前过滤级别的通知"""
+        try:
+            # 获取队列中的过滤通知
+            queued_items = self.db.get_queue_items('filtered')
+            if not queued_items:
+                return
+            
+            logger.info(f"检查队列中的 {len(queued_items)} 个过滤通知...")
+            
+            auto_restored_count = 0
+            for item in queued_items:
+                try:
+                    # 获取原始提醒
+                    reminder = self.db.get_reminder(item['reminder_id'])
+                    if not reminder:
+                        # 提醒不存在，清理队列项目
+                        self.db.remove_from_queue(item['reminder_id'], 'filtered')
+                        continue
+                    
+                    # 从队列数据中获取原始优先级
+                    queue_data = item.get('queue_data', {})
+                    original_level_str = queue_data.get('original_level', 'DEBUG')
+                    
+                    try:
+                        from .models import NotificationLevel
+                        original_level = NotificationLevel[original_level_str]
+                    except (KeyError, AttributeError):
+                        original_level = NotificationLevel.DEBUG
+                    
+                    # 检查是否现在可以通过过滤器
+                    if self.notification_filter.should_allow_notification_by_level(original_level):
+                        logger.info(f"自动恢复队列通知: {reminder.id} (级别: {original_level.name})")
+                        
+                        # 从队列中移除
+                        self.db.remove_from_queue(reminder.id, 'filtered')
+                        
+                        # 重新激活提醒（如果已完成）
+                        if reminder.status.value == 'completed':
+                            reminder.status = ReminderStatus.ACTIVE
+                            reminder.next_trigger = TimeZoneUtils.now_utc()  # 立即触发
+                            self.db.save_reminder(reminder)
+                            
+                            # 添加到调度队列
+                            self.add_reminder(reminder)
+                            
+                            logger.info(f"重新激活并调度提醒: {reminder.id}")
+                        
+                        # 从内存过滤队列中移除
+                        self.notification_filter.filtered_queue = [
+                            f for f in self.notification_filter.filtered_queue 
+                            if f.reminder_id != reminder.id
+                        ]
+                        
+                        auto_restored_count += 1
+                        
+                except Exception as e:
+                    logger.error(f"自动恢复通知失败 {item['reminder_id']}: {e}")
+            
+            if auto_restored_count > 0:
+                logger.info(f"自动恢复了 {auto_restored_count} 个队列通知")
+            else:
+                logger.debug("没有可自动恢复的队列通知")
+                
+        except Exception as e:
+            logger.error(f"检查队列通知失败: {e}")
 
     def _calculate_sleep_duration(self) -> float:
         """计算下次唤醒的睡眠时长"""

@@ -16,7 +16,7 @@ notifications:
   group_by_tag: true
   level_filter:
     enabled: true
-    min_level: CRITICAL
+    min_level: DEBUG
     filtered_behavior: queue
     queue_max_age_hours: 24
   duration_by_priority:
@@ -87,7 +87,7 @@ scheduler:
     monitor_dst_transition: true
     power_management: true
 logging:
-  level: INFO
+  level: WARNING
   file: reminder.log
   max_size: 10MB
   backup_count: 5
