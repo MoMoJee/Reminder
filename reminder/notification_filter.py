@@ -51,6 +51,88 @@ class NotificationLevelFilter:
         
         logger.info(f"通知过滤器初始化: 最低等级={self.config.min_level.name}, 行为={self.config.filtered_behavior.value}")
     
+    def reload_config(self):
+        """重新加载配置"""
+        try:
+            old_config = self.config
+            self.config = self._load_config()
+            
+            if (old_config.min_level != self.config.min_level or 
+                old_config.filtered_behavior != self.config.filtered_behavior):
+                logger.info(f"过滤器配置已更新: 最低等级={self.config.min_level.name}, 行为={self.config.filtered_behavior.value}")
+                
+                # 如果过滤级别降低了，检查队列中是否有可以恢复的通知
+                logger.info(f"比较过滤级别: 旧={old_config.min_level.name}({old_config.min_level.value}), 新={self.config.min_level.name}({self.config.min_level.value})")
+                if old_config.min_level.value < self.config.min_level.value:
+                    logger.info("过滤级别降低，尝试恢复队列通知...")
+                    self._restore_queued_notifications()
+                else:
+                    logger.info("过滤级别未降低，跳过恢复")
+                
+        except Exception as e:
+            logger.error(f"重新加载过滤器配置失败: {e}")
+    
+    def _restore_queued_notifications(self):
+        """恢复队列中现在可以发送的通知"""
+        if not self.database:
+            return
+            
+        try:
+            # 获取所有过滤队列中的项目
+            queued_items = self.database.get_queue_items('filtered')
+            restored_count = 0
+            
+            for item in queued_items:
+                try:
+                    # 获取原始提醒
+                    reminder = self.database.get_reminder(item['reminder_id'])
+                    if not reminder:
+                        # 提醒不存在，清理队列项目
+                        self.database.remove_from_queue(item['reminder_id'], 'filtered')
+                        continue
+                    
+                    # 从队列数据中获取原始优先级
+                    queue_data = item.get('queue_data', {})
+                    original_level_str = queue_data.get('original_level', 'DEBUG')
+                    
+                    try:
+                        original_level = NotificationLevel[original_level_str]
+                    except (KeyError, AttributeError):
+                        original_level = NotificationLevel.DEBUG
+                    
+                    # 检查原始优先级是否现在可以通过过滤器
+                    if original_level <= self.config.min_level:
+                        logger.info(f"恢复队列通知: {reminder.id} (原始级别: {original_level.name})")
+                        
+                        # 从队列中移除
+                        self.database.remove_from_queue(reminder.id, 'filtered')
+                        
+                        # 重新触发通知（如果调度器可用）
+                        # 对于已完成的提醒，我们需要重新激活它们
+                        if reminder.status.value == 'completed':
+                            # 重新激活提醒
+                            reminder.status = ReminderStatus.ACTIVE
+                            reminder.next_trigger = TimeZoneUtils.now_utc()  # 立即触发
+                            self.database.save_reminder(reminder)
+                            logger.info(f"重新激活已完成的提醒: {reminder.id}")
+                        
+                        # 从内存队列中移除对应项目
+                        self.filtered_queue = [
+                            f for f in self.filtered_queue 
+                            if f.reminder_id != reminder.id
+                        ]
+                        
+                        restored_count += 1
+                        
+                except Exception as e:
+                    logger.error(f"恢复通知失败 {item['reminder_id']}: {e}")
+            
+            if restored_count > 0:
+                logger.info(f"共恢复了 {restored_count} 个队列通知")
+                
+        except Exception as e:
+            logger.error(f"恢复队列通知失败: {e}")
+    
     def _load_config(self) -> NotificationFilterConfig:
         """加载过滤配置"""
         try:
@@ -162,9 +244,32 @@ class NotificationLevelFilter:
         
         self.filtered_queue.append(filtered_notification)
         
-        # 记录到数据库（如果可用）
+        # 保存到数据库队列状态表
         if self.database:
             try:
+                # 使用数据库的队列管理功能
+                queue_data = {
+                    'original_level': reminder.priority.name,
+                    'filter_reason': filtered_notification.filter_reason,
+                    'content_summary': filtered_notification.content_summary,
+                    'filtered_at': filtered_notification.filtered_at.isoformat()
+                }
+                
+                # 将过滤的通知添加到队列状态表
+                success = self.database.add_to_queue(
+                    reminder_id=reminder.id,
+                    queue_type='filtered',
+                    scheduled_time=reminder.trigger_at or TimeZoneUtils.now_utc(),
+                    retry_count=0,
+                    queue_data=queue_data
+                )
+                
+                if success:
+                    logger.debug(f"过滤通知已保存到数据库队列: {reminder.id}")
+                else:
+                    logger.warning(f"保存过滤通知到数据库失败: {reminder.id}")
+                
+                # 记录到通知日志
                 self.database.log_notification(
                     reminder_id=f"{reminder.id}_filtered",
                     success=True,
@@ -290,6 +395,49 @@ class NotificationLevelFilter:
             'queue_max_age_hours': self.config.queue_max_age_hours
         }
     
+    def restore_filtered_notifications(self) -> int:
+        """手动恢复所有过滤队列中的通知"""
+        if not self.database:
+            logger.warning("数据库不可用，无法恢复队列通知")
+            return 0
+            
+        try:
+            queued_items = self.database.get_queue_items('filtered')
+            restored_count = 0
+            
+            for item in queued_items:
+                try:
+                    # 获取原始提醒
+                    reminder = self.database.get_reminder(item['reminder_id'])
+                    if not reminder:
+                        # 提醒不存在，清理队列项目
+                        self.database.remove_from_queue(item['reminder_id'], 'filtered')
+                        continue
+                    
+                    # 强制恢复通知（不检查过滤级别）
+                    logger.info(f"手动恢复队列通知: {reminder.id}")
+                    
+                    # 从队列中移除
+                    self.database.remove_from_queue(reminder.id, 'filtered')
+                    
+                    # 从内存队列中移除
+                    self.filtered_queue = [
+                        f for f in self.filtered_queue 
+                        if f.reminder_id != reminder.id
+                    ]
+                    
+                    restored_count += 1
+                    
+                except Exception as e:
+                    logger.error(f"手动恢复通知失败 {item['reminder_id']}: {e}")
+            
+            logger.info(f"手动恢复了 {restored_count} 个队列通知")
+            return restored_count
+            
+        except Exception as e:
+            logger.error(f"手动恢复队列通知失败: {e}")
+            return 0
+
     def cleanup_expired_queue(self) -> int:
         """清理过期的排队通知"""
         current_time = TimeZoneUtils.now_utc()

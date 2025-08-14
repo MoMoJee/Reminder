@@ -99,6 +99,29 @@ class ReminderDatabase:
                 )
             ''')
 
+            # 创建队列状态表 (用于持久化队列中的提醒)
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS queue_states (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    reminder_id TEXT NOT NULL,
+                    queue_type TEXT NOT NULL,  -- 队列类型: 'snooze', 'filtered', 'retry'
+                    scheduled_time TEXT NOT NULL,  -- 预定触发时间
+                    retry_count INTEGER DEFAULT 0,
+                    queue_data TEXT,  -- 队列相关的额外数据 (JSON)
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (reminder_id) REFERENCES reminders_v2 (id)
+                )
+            ''')
+            
+            # 创建队列状态表的索引
+            cursor.execute('''
+                CREATE INDEX IF NOT EXISTS idx_queue_states_reminder_id ON queue_states(reminder_id)
+            ''')
+            cursor.execute('''
+                CREATE INDEX IF NOT EXISTS idx_queue_states_type_time ON queue_states(queue_type, scheduled_time)
+            ''')
+
             # 创建索引
             cursor.execute('CREATE INDEX IF NOT EXISTS idx_next_trigger_v2 ON reminders_v2 (next_trigger, status)')
             cursor.execute('CREATE INDEX IF NOT EXISTS idx_status_v2 ON reminders_v2 (status)')
@@ -367,6 +390,7 @@ class ReminderDatabase:
                 cursor = conn.cursor()
                 cursor.execute('DELETE FROM reminders_v2 WHERE id = ?', (reminder_id,))
                 cursor.execute('DELETE FROM notification_logs WHERE reminder_id = ?', (reminder_id,))
+                cursor.execute('DELETE FROM queue_states WHERE reminder_id = ?', (reminder_id,))
                 conn.commit()
 
                 if cursor.rowcount > 0:
@@ -667,17 +691,114 @@ class ReminderDatabase:
             logger.error(f"获取重复提醒失败: {e}")
             return []
 
-    def cleanup_old_logs(self, days: int = 30) -> int:
-        """清理旧的通知日志"""
+    # 队列状态管理方法
+    def add_to_queue(self, reminder_id: str, queue_type: str, scheduled_time: datetime, 
+                     retry_count: int = 0, queue_data: Optional[Dict] = None) -> bool:
+        """添加提醒到队列"""
         try:
-            cutoff_date = datetime.now(timezone.utc) - timedelta(days=days)
-            with self._get_connection() as conn:
+            with sqlite3.connect(self.db_path) as conn:
                 cursor = conn.cursor()
-                cursor.execute('DELETE FROM notification_logs WHERE timestamp < ?', (cutoff_date.isoformat(),))
-                conn.commit()
-                deleted_count = cursor.rowcount
-                logger.info(f"清理了 {deleted_count} 条旧日志记录")
-                return deleted_count
+                
+                # 删除现有的队列记录（避免重复）
+                cursor.execute('''
+                    DELETE FROM queue_states 
+                    WHERE reminder_id = ? AND queue_type = ?
+                ''', (reminder_id, queue_type))
+                
+                # 添加新的队列记录
+                now = datetime.now(timezone.utc).isoformat()
+                cursor.execute('''
+                    INSERT INTO queue_states 
+                    (reminder_id, queue_type, scheduled_time, retry_count, queue_data, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                ''', (
+                    reminder_id, queue_type, scheduled_time.isoformat(),
+                    retry_count, json.dumps(queue_data) if queue_data else None,
+                    now, now
+                ))
+                
+                logger.debug(f"提醒 {reminder_id} 已添加到 {queue_type} 队列")
+                return True
+                
         except Exception as e:
-            logger.error(f"清理日志失败: {e}")
-            return 0
+            logger.error(f"添加到队列失败: {e}")
+            return False
+    
+    def remove_from_queue(self, reminder_id: str, queue_type: Optional[str] = None) -> bool:
+        """从队列中移除提醒"""
+        try:
+            with sqlite3.connect(self.db_path) as conn:
+                cursor = conn.cursor()
+                
+                if queue_type:
+                    cursor.execute('''
+                        DELETE FROM queue_states 
+                        WHERE reminder_id = ? AND queue_type = ?
+                    ''', (reminder_id, queue_type))
+                else:
+                    cursor.execute('''
+                        DELETE FROM queue_states WHERE reminder_id = ?
+                    ''', (reminder_id,))
+                
+                logger.debug(f"提醒 {reminder_id} 已从队列中移除")
+                return True
+                
+        except Exception as e:
+            logger.error(f"从队列移除失败: {e}")
+            return False
+    
+    def get_queue_items(self, queue_type: Optional[str] = None) -> List[Dict]:
+        """获取队列中的项目"""
+        try:
+            with sqlite3.connect(self.db_path) as conn:
+                cursor = conn.cursor()
+                
+                if queue_type:
+                    cursor.execute('''
+                        SELECT reminder_id, queue_type, scheduled_time, retry_count, queue_data
+                        FROM queue_states 
+                        WHERE queue_type = ?
+                        ORDER BY scheduled_time
+                    ''', (queue_type,))
+                else:
+                    cursor.execute('''
+                        SELECT reminder_id, queue_type, scheduled_time, retry_count, queue_data
+                        FROM queue_states 
+                        ORDER BY queue_type, scheduled_time
+                    ''')
+                
+                items = []
+                for row in cursor.fetchall():
+                    item = {
+                        'reminder_id': row[0],
+                        'queue_type': row[1],
+                        'scheduled_time': datetime.fromisoformat(row[2]),
+                        'retry_count': row[3],
+                        'queue_data': json.loads(row[4]) if row[4] else {}
+                    }
+                    items.append(item)
+                
+                return items
+                
+        except Exception as e:
+            logger.error(f"获取队列项目失败: {e}")
+            return []
+    
+    def cleanup_expired_queue_items(self, max_age_hours: int = 24):
+        """清理过期的队列项目"""
+        try:
+            with sqlite3.connect(self.db_path) as conn:
+                cursor = conn.cursor()
+                
+                cutoff_time = datetime.now(timezone.utc) - timedelta(hours=max_age_hours)
+                cursor.execute('''
+                    DELETE FROM queue_states 
+                    WHERE created_at < ?
+                ''', (cutoff_time.isoformat(),))
+                
+                deleted_count = cursor.rowcount
+                if deleted_count > 0:
+                    logger.info(f"清理了 {deleted_count} 个过期队列项目")
+                
+        except Exception as e:
+            logger.error(f"清理过期队列项目失败: {e}")

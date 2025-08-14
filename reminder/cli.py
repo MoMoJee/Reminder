@@ -45,7 +45,8 @@ class ReminderCLI:
         create_parser.add_argument('-p', '--priority', choices=['critical', 'high', 'normal', 'low', 'debug'], 
                                  default='normal', help='优先级')
         create_parser.add_argument('--tags', help='标签，逗号分隔')
-        create_parser.add_argument('--timezone', help='时区 (UTC, 本地时区名称，或留空使用本地时区)', default=None)
+        create_parser.add_argument('--timezone', help='时区 (UTC, 本地时区名称，或留空使用本地时区)', default=None,
+                                   choices=['UTC', 'Asia/Shanghai', 'Asia/Hong_Kong', 'Europe/London', 'America/New_York'])
         create_parser.set_defaults(func=self.create_reminder)
 
         # 列出提醒
@@ -97,6 +98,22 @@ class ReminderCLI:
         # 统计信息
         stats_parser = subparsers.add_parser('stats', help='显示统计信息')
         stats_parser.set_defaults(func=self.show_statistics)
+
+        # 队列管理
+        queue_parser = subparsers.add_parser('queue', help='队列管理')
+        queue_subparsers = queue_parser.add_subparsers(dest='queue_action', help='队列操作')
+        
+        # 查看队列状态
+        queue_status_parser = queue_subparsers.add_parser('status', help='查看队列状态')
+        queue_status_parser.set_defaults(func=self.show_queue_status)
+        
+        # 恢复队列通知
+        queue_restore_parser = queue_subparsers.add_parser('restore', help='恢复队列中的通知')
+        queue_restore_parser.set_defaults(func=self.restore_queue_notifications)
+        
+        # 清理过期队列
+        queue_cleanup_parser = queue_subparsers.add_parser('cleanup', help='清理过期队列项目')
+        queue_cleanup_parser.set_defaults(func=self.cleanup_queue)
 
         # 测试通知
         test_parser = subparsers.add_parser('test', help='测试通知功能')
@@ -163,7 +180,7 @@ class ReminderCLI:
                 # 解析时间字符串
                 if ' ' in args.time:
                     # 包含日期和时间
-                    trigger_time = TimeZoneUtils.parse_datetime_input(args.time, input_timezone=args.timezone)
+                    trigger_time = TimeZoneUtils.parse_datetime_input(args.time, input_timezone=args.timezone)  # TODO 这里缺少时区的检查机制和提示
                 else:
                     # 只有日期，默认时间为当前时间
                     current_time = datetime.now().strftime('%H:%M:%S')
@@ -196,7 +213,7 @@ class ReminderCLI:
         if self.db.save_reminder(reminder):
             print(f"创建提醒成功: {reminder.id}")
             print(f"标题: {reminder.title}")
-            print(f"触发时间: {reminder.next_trigger}")
+            print(f"触发时间: {TimeZoneUtils.format_for_display(reminder.next_trigger, local_time=True)}")
 
             # 如果调度器可用，添加到调度队列
             if self.scheduler:
@@ -223,7 +240,7 @@ class ReminderCLI:
         print("-" * 90)
 
         for reminder in reminders:
-            next_trigger_display = TimeZoneUtils.format_for_display(reminder.next_trigger) if reminder.next_trigger else 'N/A'
+            next_trigger_display = TimeZoneUtils.format_for_display(reminder.next_trigger, local_time=True) if reminder.next_trigger else 'N/A'
             print(f"{reminder.id[:8]:<8} {reminder.title[:20]:<20} {reminder.status.value:<8} {reminder.priority.name:<8} {next_trigger_display:<25}")
 
     def show_reminder(self, args):
@@ -242,11 +259,11 @@ class ReminderCLI:
         print(f"状态: {reminder.status.value}")
 
         if reminder.trigger_at:
-            print(f"触发时间: {TimeZoneUtils.format_for_display(reminder.trigger_at)}")
+            print(f"触发时间: {TimeZoneUtils.format_for_display(reminder.trigger_at, local_time=True)}")
         elif reminder.duration:
             print(f"倒计时时长: {reminder.duration}")
             if reminder.countdown_start:
-                print(f"开始时间: {TimeZoneUtils.format_for_display(reminder.countdown_start)}")
+                print(f"开始时间: {TimeZoneUtils.format_for_display(reminder.countdown_start, local_time=True)}")
 
         if reminder.next_trigger:
             print(f"下次触发: {TimeZoneUtils.format_for_display(reminder.next_trigger)}")
@@ -373,7 +390,7 @@ class ReminderCLI:
         reminder.reset_countdown()
         if self.db.save_reminder(reminder):
             print(f"重置倒计时成功: {args.id}")
-            print(f"新的触发时间: {reminder.next_trigger}")
+            print(f"新的触发时间: {TimeZoneUtils.format_for_display(reminder.next_trigger, local_time=True)}")
 
             # 如果调度器可用，重新加载
             if self.scheduler:
@@ -459,6 +476,83 @@ class ReminderCLI:
         except ValueError:
             return None
 
+    def show_queue_status(self, args):
+        """显示队列状态"""
+        try:
+            from reminder.database import ReminderDatabase
+            
+            db = ReminderDatabase("data/reminders.sqlite")
+            queued_items = db.get_queue_items()
+            
+            if not queued_items:
+                print("队列为空")
+                return
+            
+            print(f"\n队列状态 (共 {len(queued_items)} 项):\n")
+            print(f"{'ID':<10} {'类型':<10} {'提醒标题':<20} {'原始级别':<10} {'预定时间':<20}")
+            print("-" * 80)
+            
+            for item in queued_items:
+                # 获取提醒信息
+                reminder = db.get_reminder(item['reminder_id'])
+                title = reminder.title[:18] if reminder else "未知"
+                
+                # 从队列数据中获取原始级别
+                queue_data = item.get('queue_data', {})
+                original_level = queue_data.get('original_level', 'N/A')
+                
+                # 格式化时间
+                scheduled_time = TimeZoneUtils.format_for_display(item['scheduled_time'], local_time=True)
+                
+                print(f"{item['reminder_id'][:8]:<10} {item['queue_type']:<10} {title:<20} {original_level:<10} {scheduled_time:<20}")
+                
+        except Exception as e:
+            print(f"获取队列状态失败: {e}")
+    
+    def restore_queue_notifications(self, args):
+        """恢复队列中的通知"""
+        try:
+            from reminder.notification_filter import NotificationLevelFilter
+            from reminder.database import ReminderDatabase
+            
+            db = ReminderDatabase("data/reminders.sqlite")
+            filter_obj = NotificationLevelFilter("config.yaml", db)
+            
+            restored_count = filter_obj.restore_filtered_notifications()
+            
+            if restored_count > 0:
+                print(f"成功恢复了 {restored_count} 个队列通知")
+            else:
+                print("没有可恢复的队列通知")
+                
+        except Exception as e:
+            print(f"恢复队列通知失败: {e}")
+    
+    def cleanup_queue(self, args):
+        """清理过期队列项目"""
+        try:
+            from reminder.database import ReminderDatabase
+            
+            db = ReminderDatabase("data/reminders.sqlite")
+            db.cleanup_expired_queue_items()
+            print("队列清理完成")
+            
+        except Exception as e:
+            print(f"清理队列失败: {e}")
+
+    def cleanup_filter_queue(self, args):
+        """清理过期的过滤通知队列"""
+        if not self.scheduler:
+            print("错误: 调度器未运行，无法清理过滤队列")
+            return
+
+        cleaned_count = self.scheduler.cleanup_filtered_notifications()
+
+        if cleaned_count > 0:
+            print(f"🧹 清理了 {cleaned_count} 个过期的过滤通知")
+        else:
+            print("✅ 没有需要清理的过期通知")
+
     def show_filter_status(self, args):
         """显示通知过滤器状态"""
         if not self.scheduler:
@@ -466,19 +560,19 @@ class ReminderCLI:
             return
 
         status = self.scheduler.get_notification_filter_status()
-        
+
         print("🎯 通知过滤器状态")
         print("=" * 40)
         print(f"状态: {'启用' if status['enabled'] else '禁用'}")
         print(f"最低等级: {status['current_min_level']}")
         print(f"过滤行为: {status['filtered_behavior']}")
-        
+
         if status['queue_total'] > 0:
             print(f"\n📋 过滤队列状态:")
             print(f"总数: {status['queue_total']}")
             print(f"过期数: {status['queue_expired']}")
             print(f"最大保留时间: {status['queue_max_age_hours']} 小时")
-            
+
             if status['queue_by_level']:
                 print("按等级分布:")
                 for level, count in status['queue_by_level'].items():
@@ -500,14 +594,14 @@ class ReminderCLI:
             'low': NotificationLevel.LOW,
             'debug': NotificationLevel.DEBUG
         }
-        
+
         new_level = level_map[args.min_level]
-        
+
         # 更新过滤等级
         reprocessed_count = self.scheduler.update_notification_filter_level(new_level)
-        
+
         print(f"✅ 通知过滤等级已更新为: {new_level.name}")
-        
+
         if reprocessed_count > 0:
             print(f"📤 重新发送了 {reprocessed_count} 个排队通知")
 
@@ -519,9 +613,9 @@ class ReminderCLI:
 
         # 设置过滤行为
         self.scheduler.set_notification_filter_behavior(args.behavior)
-        
+
         print(f"✅ 通知过滤行为已更新为: {args.behavior}")
-        
+
         # 显示行为说明
         behavior_descriptions = {
             'ignore': '完全忽略被过滤的通知',
@@ -529,19 +623,9 @@ class ReminderCLI:
             'queue': '将被过滤的通知加入队列，等待过滤等级改变后重新发送',
             'log_only': '只记录被过滤的通知到日志，不发送'
         }
-        
+
         if args.behavior in behavior_descriptions:
             print(f"📝 说明: {behavior_descriptions[args.behavior]}")
 
-    def cleanup_filter_queue(self, args):
-        """清理过期的过滤通知队列"""
-        if not self.scheduler:
-            print("错误: 调度器未运行，无法清理过滤队列")
-            return
 
-        cleaned_count = self.scheduler.cleanup_filtered_notifications()
-        
-        if cleaned_count > 0:
-            print(f"🧹 清理了 {cleaned_count} 个过期的过滤通知")
-        else:
-            print("✅ 没有需要清理的过期通知")
+

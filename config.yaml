@@ -17,7 +17,7 @@ notifications:
   level_filter:
     enabled: true
     min_level: CRITICAL
-    filtered_behavior: silent
+    filtered_behavior: queue
     queue_max_age_hours: 24
   duration_by_priority:
     CRITICAL: 30
