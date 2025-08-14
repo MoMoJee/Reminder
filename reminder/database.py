@@ -388,18 +388,34 @@ class ReminderDatabase:
         try:
             with self._get_connection() as conn:
                 cursor = conn.cursor()
+                
+                # 先检查提醒是否存在
+                cursor.execute('SELECT id FROM reminders_v2 WHERE id = ?', (reminder_id,))
+                if not cursor.fetchone():
+                    logger.warning(f"尝试删除不存在的提醒: {reminder_id}")
+                    return False
+                
+                # 删除相关记录
                 cursor.execute('DELETE FROM reminders_v2 WHERE id = ?', (reminder_id,))
+                reminder_deleted = cursor.rowcount > 0
+                
                 cursor.execute('DELETE FROM notification_logs WHERE reminder_id = ?', (reminder_id,))
+                logs_deleted = cursor.rowcount
+                
                 cursor.execute('DELETE FROM queue_states WHERE reminder_id = ?', (reminder_id,))
+                queue_deleted = cursor.rowcount
+                
                 conn.commit()
 
-                if cursor.rowcount > 0:
-                    logger.info(f"删除提醒: {reminder_id}")
+                if reminder_deleted:
+                    logger.info(f"删除提醒: {reminder_id} (同时删除 {logs_deleted} 条日志, {queue_deleted} 条队列状态)")
                     return True
-                return False
+                else:
+                    logger.error(f"删除提醒失败，未影响任何行: {reminder_id}")
+                    return False
 
         except Exception as e:
-            logger.error(f"删除提醒失败: {reminder_id} - {e}")
+            logger.error(f"删除提醒异常: {reminder_id} - {e}")
             return False
 
     def _row_to_reminder(self, row: sqlite3.Row) -> Reminder:

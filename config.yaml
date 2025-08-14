@@ -16,7 +16,7 @@ notifications:
   group_by_tag: true
   level_filter:
     enabled: true
-    min_level: DEBUG
+    min_level: CRITICAL
     filtered_behavior: queue
     queue_max_age_hours: 24
   duration_by_priority:

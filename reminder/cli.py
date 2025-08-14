@@ -10,6 +10,9 @@ from .scheduler import SchedulerEngine
 from .improved_notifier import ImprovedWindowsNotifier as WindowsNotifier
 from .timezone_utils import TimeZoneUtils
 
+# 导入日志
+from logger import logger
+
 class ReminderCLI:
     """提醒器命令行接口"""
 
@@ -54,6 +57,7 @@ class ReminderCLI:
         list_parser.add_argument('-s', '--status', choices=['active', 'paused', 'completed', 'expired'], 
                                help='按状态筛选')
         list_parser.add_argument('-a', '--all', action='store_true', help='显示所有状态')
+        list_parser.add_argument('--compact', action='store_true', help='使用紧凑格式显示')
         list_parser.set_defaults(func=self.list_reminders)
 
         # 显示提醒详情
@@ -236,12 +240,25 @@ class ReminderCLI:
             return
 
         print(f"\n找到 {len(reminders)} 个提醒:\n")
-        print(f"{'ID':<8} {'标题':<20} {'状态':<8} {'优先级':<8} {'下次触发':<25}")
-        print("-" * 90)
-
-        for reminder in reminders:
-            next_trigger_display = TimeZoneUtils.format_for_display(reminder.next_trigger, local_time=True) if reminder.next_trigger else 'N/A'
-            print(f"{reminder.id[:8]:<8} {reminder.title[:20]:<20} {reminder.status.value:<8} {reminder.priority.name:<8} {next_trigger_display:<25}")
+        
+        if args.compact:
+            # 紧凑格式，便于快速浏览和复制ID
+            print(f"{'序号':<4} {'ID':<36} {'标题':<25} {'状态':<8} {'优先级':<8}")
+            print("-" * 85)
+            for i, reminder in enumerate(reminders, 1):
+                print(f"{i:<4} {reminder.id:<36} {reminder.title[:25]:<25} {reminder.status.value:<8} {reminder.priority.name:<8}")
+        else:
+            # 详细格式，显示更多信息
+            for i, reminder in enumerate(reminders, 1):
+                next_trigger_display = TimeZoneUtils.format_for_display(reminder.next_trigger, local_time=True) if reminder.next_trigger else 'N/A'
+                
+                print(f"[{i}] {reminder.title}")
+                print(f"    ID: {reminder.id}")  # 完整ID，便于复制
+                print(f"    状态: {reminder.status.value} | 优先级: {reminder.priority.name}")
+                print(f"    下次触发: {next_trigger_display}")
+                if reminder.tags:
+                    print(f"    标签: {', '.join(reminder.tags)}")
+                print()  # 空行分隔
 
     def show_reminder(self, args):
         """显示提醒详情"""
@@ -333,14 +350,34 @@ class ReminderCLI:
 
     def delete_reminder(self, args):
         """删除提醒"""
-        if self.db.delete_reminder(args.id):
-            print(f"删除提醒成功: {args.id}")
+        # 首先检查提醒是否存在
+        reminder = self.db.get_reminder(args.id)
+        if not reminder:
+            print(f"错误: 未找到ID为 '{args.id}' 的提醒")
+            print("提示: 使用 'list' 命令查看所有提醒的完整ID")
+            return
+        
+        # 显示要删除的提醒信息
+        print(f"即将删除提醒:")
+        print(f"  ID: {reminder.id}")
+        print(f"  标题: {reminder.title}")
+        print(f"  状态: {reminder.status.value}")
+        
+        # 执行删除操作
+        try:
+            if self.db.delete_reminder(args.id):
+                print(f"✓ 删除提醒成功")
 
-            # 如果调度器可用，重新加载
-            if self.scheduler:
-                self.scheduler.remove_reminder(args.id)
-        else:
-            print(f"删除提醒失败: {args.id}")
+                # 如果调度器可用，从调度队列中移除
+                if self.scheduler:
+                    self.scheduler.remove_reminder(args.id)
+                    print(f"✓ 已从调度队列中移除")
+            else:
+                print(f"✗ 删除提醒失败: 数据库操作返回失败")
+                print("可能原因: 提醒已被其他进程删除")
+        except Exception as e:
+            print(f"✗ 删除提醒失败: {e}")
+            logger.error(f"删除提醒异常: {args.id} - {e}")
 
     def pause_reminder(self, args):
         """暂停提醒"""
