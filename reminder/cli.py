@@ -148,6 +148,38 @@ class ReminderCLI:
         # 清理过滤队列
         filter_cleanup_parser = filter_subparsers.add_parser('cleanup', help='清理过期的过滤通知')
         filter_cleanup_parser.set_defaults(func=self.cleanup_queue)  # 和 queue_cleanup_parser 清理是同一个函数
+        
+        # 重置静默时段自动调整
+        filter_reset_parser = filter_subparsers.add_parser('reset-quiet', help='重新启用静默时段自动过滤器调整')
+        filter_reset_parser.set_defaults(func=self.reset_quiet_hours_auto)
+
+        # 静默时段管理
+        quiet_parser = subparsers.add_parser('quiet', help='静默时段管理')
+        quiet_subparsers = quiet_parser.add_subparsers(title='静默时段操作', dest='quiet_action')
+        
+        # 静默时段状态
+        quiet_status_parser = quiet_subparsers.add_parser('status', help='查看静默时段当前状态')
+        quiet_status_parser.set_defaults(func=self.show_quiet_hours_status)
+        
+        # 静默时段配置
+        quiet_config_parser = quiet_subparsers.add_parser('config', help='查看静默时段配置')
+        quiet_config_parser.set_defaults(func=self.show_quiet_hours_config)
+        
+        # 临时禁用静默时段
+        quiet_disable_parser = quiet_subparsers.add_parser('disable', help='临时禁用静默时段')
+        quiet_disable_parser.add_argument('--duration', type=int, help='禁用时长(分钟)，默认60分钟', default=60)
+        quiet_disable_parser.set_defaults(func=self.disable_quiet_hours)
+        
+        # 重新启用静默时段
+        quiet_enable_parser = quiet_subparsers.add_parser('enable', help='重新启用静默时段')
+        quiet_enable_parser.add_argument('--reset', action='store_true', help='同时重置用户修改标志，恢复自动调整')
+        quiet_enable_parser.set_defaults(func=self.enable_quiet_hours)
+        
+        # 测试静默时段判断
+        quiet_test_parser = quiet_subparsers.add_parser('test', help='测试指定时间的静默时段判断')
+        quiet_test_parser.add_argument('time', help='测试时间 (HH:MM 格式)')
+        quiet_test_parser.add_argument('--date', help='测试日期 (YYYY-MM-DD 格式，默认今天)', default=None)
+        quiet_test_parser.set_defaults(func=self.test_quiet_hours)
 
         return parser
 
@@ -219,11 +251,85 @@ class ReminderCLI:
             print(f"标题: {reminder.title}")
             print(f"触发时间: {TimeZoneUtils.format_for_display(reminder.next_trigger, local_time=True)}")
 
+            # 检查静默时段 - 即使在CLI模式下也提供提示
+            self._check_quiet_hours_for_reminder(reminder)
+
             # 如果调度器可用，添加到调度队列
             if self.scheduler:
                 self.scheduler.add_reminder(reminder)
+            else:
+                print("\n💡 提示: 当前为CLI模式，提醒已保存但不会自动触发")
+                print("   启动守护进程模式以自动发送通知: python main.py daemon")
         else:
             print("保存提醒失败")
+
+    def _check_quiet_hours_for_reminder(self, reminder: Reminder):
+        """检查提醒是否会在静默时段被影响"""
+        try:
+            from .quiet_hours_filter import QuietHoursFilterManager
+            from .notification_filter import NotificationLevelFilter
+            import yaml
+            
+            # 加载配置
+            with open('config.yaml', 'r', encoding='utf-8') as f:
+                config = yaml.safe_load(f)
+            
+            # 创建临时的过滤器和静默时段管理器来检查
+            temp_filter = NotificationLevelFilter('config.yaml')
+            quiet_manager = QuietHoursFilterManager(config, temp_filter)
+            
+            if reminder.next_trigger:
+                # 使用本地时间检查静默时段
+                local_trigger_time = TimeZoneUtils.to_local(reminder.next_trigger)
+                current_period = quiet_manager._get_current_quiet_period(local_trigger_time)
+                
+                if current_period:
+                    print(f"\n⚠️ 静默时段提醒:")
+                    print(f"   触发时间 {local_trigger_time.strftime('%H:%M')} 处于静默时段: {current_period.name}")
+                    print(f"   该时段过滤阈值: {current_period.level_threshold.name}, 您的提醒级别: {reminder.priority.name}")
+                    
+                    if reminder.priority > current_period.level_threshold:
+                        print(f"   ⚠️ 在守护进程模式下，此提醒会被过滤器阻止发送")
+                        print(f"   解决方案：")
+                        print(f"     1. 将提醒级别改为 {current_period.level_threshold.name} 或更高")
+                        print(f"     2. 等待静默时段结束后提醒会自动发送")
+                        print(f"     3. 手动调整过滤器级别: python main.py filter level {reminder.priority.name.lower()}")
+                    else:
+                        print(f"   ✅ 该提醒级别足够高，不会被静默时段影响")
+                else:
+                    print(f"\n✅ 该提醒不在静默时段内，将正常发送")
+                    
+        except Exception as e:
+            # 静默时段检查失败不影响提醒创建
+            print(f"\n⚠️ 静默时段检查失败: {e}")
+            import traceback
+            logger.debug(f"静默时段检查异常详情: {traceback.format_exc()}")
+
+    def reset_quiet_hours_auto(self, args):
+        """重新启用静默时段自动过滤器调整"""
+        if not self.scheduler:
+            print("错误: 调度器未运行，无法重置静默时段设置")
+            print("请在守护进程模式下使用此命令")
+            return
+        
+        try:
+            self.scheduler.quiet_hours_manager.reset_user_modification_flag()
+            print("✅ 已重新启用静默时段自动过滤器调整")
+            print("静默时段现在会根据配置自动调整通知过滤等级")
+            
+            # 强制检查当前状态
+            self.scheduler.quiet_hours_manager.force_check()
+            
+            # 显示当前状态
+            status = self.scheduler.quiet_hours_manager.get_status()
+            if status['current_period']:
+                print(f"当前处于静默时段: {status['current_period']}")
+                print(f"过滤器等级已调整为: {status['current_filter_level']}")
+            else:
+                print("当前不在静默时段")
+                
+        except Exception as e:
+            print(f"重置静默时段设置失败: {e}")
 
     def list_reminders(self, args):
         """列出提醒"""
@@ -707,6 +813,236 @@ class ReminderCLI:
 
         if args.behavior in behavior_descriptions:
             print(f"📝 说明: {behavior_descriptions[args.behavior]}")
+    
+    # 静默时段管理方法
+    def show_quiet_hours_status(self, args):
+        """显示静默时段当前状态"""
+        if not self.scheduler:
+            print("错误: 调度器未运行，无法获取静默时段状态")
+            print("请在守护进程模式下使用此命令")
+            return
+        
+        try:
+            status = self.scheduler.quiet_hours_manager.get_status()
+            
+            print("🔇 静默时段状态")
+            print("=" * 50)
+            
+            print(f"📊 基本状态:")
+            
+            # 检查配置是否启用静默时段
+            config_enabled = self.scheduler.quiet_hours_manager.config.get('quiet_hours', {}).get('enabled', True)
+            print(f"  功能启用: {'✅ 已启用' if config_enabled else '❌ 已禁用'}")
+            
+            # 检查监控线程是否运行（守护进程模式）
+            monitoring_running = status['enabled']
+            print(f"  监控状态: {'✅ 运行中' if monitoring_running else '⏸️  未启动 (CLI模式)'}")
+            
+            print(f"  时段数量: {status['quiet_periods_count']} 个")
+            print(f"  自动调整: {'✅ 活跃' if not status['user_modified_filter'] else '❌ 禁用'}")
+            
+            # 检查临时禁用状态
+            if status['temporarily_disabled']:
+                print(f"  临时状态: ⏸️ 已禁用至 {status['disable_until']}")
+            elif not config_enabled:
+                print(f"  临时状态: ❌ 配置禁用")
+            else:
+                print(f"  临时状态: ✅ 正常运行")
+            
+            print(f"\n⏰ 当前状态:")
+            if status['current_period']:
+                print(f"  当前时段: 🔇 {status['current_period']}")
+            else:
+                print(f"  当前时段: 🔔 无 (活跃状态)")
+            
+            print(f"\n🎛️ 过滤器状态:")
+            print(f"  当前等级: {status['current_filter_level']}")
+            if status['original_filter_level']:
+                print(f"  原始等级: {status['original_filter_level']}")
+            
+            if status['user_modified_filter']:
+                print(f"  ⚠️ 用户已手动修改过滤器，自动调整已禁用")
+            
+            if status['temporarily_disabled']:
+                print(f"  ⏸️ 临时禁用至: {status['disable_until']}")
+            
+            print(f"\n📈 变更历史:")
+            print(f"  过滤器变更次数: {status['filter_changes']}")
+                
+        except Exception as e:
+            print(f"获取静默时段状态失败: {e}")
+    
+    def show_quiet_hours_config(self, args):
+        """显示静默时段配置"""
+        try:
+            import yaml
+            with open('config.yaml', 'r', encoding='utf-8') as f:
+                config = yaml.safe_load(f)
+            
+            quiet_config = config.get('quiet_hours', {})
+            
+            print("🔧 静默时段配置")
+            print("=" * 50)
+            
+            print(f"启用状态: {'✅ 启用' if quiet_config.get('enabled', False) else '❌ 禁用'}")
+            
+            # 显示工作日配置
+            weekdays = quiet_config.get('weekdays', {})
+            if weekdays:
+                print(f"\n📅 工作日时段 (周一至周五):")
+                for name, period in weekdays.items():
+                    start = period.get('start', 'N/A')
+                    end = period.get('end', 'N/A')
+                    threshold = period.get('level_threshold', 'N/A')
+                    print(f"  • {name}: {start} - {end} (阈值: {threshold})")
+            
+            # 显示周末配置
+            weekends = quiet_config.get('weekends', {})
+            if weekends:
+                print(f"\n🎮 周末时段 (周六至周日):")
+                for name, period in weekends.items():
+                    start = period.get('start', 'N/A')
+                    end = period.get('end', 'N/A')
+                    threshold = period.get('level_threshold', 'N/A')
+                    print(f"  • {name}: {start} - {end} (阈值: {threshold})")
+            
+            # 显示行为配置
+            behavior = quiet_config.get('behavior', 'N/A')
+            print(f"\n⚙️ 默认行为: {behavior}")
+            
+        except Exception as e:
+            print(f"读取静默时段配置失败: {e}")
+    
+    def disable_quiet_hours(self, args):
+        """临时禁用静默时段"""
+        if not self.scheduler:
+            print("错误: 调度器未运行，无法禁用静默时段")
+            print("请在守护进程模式下使用此命令")
+            return
+        
+        duration = args.duration or 60  # 默认60分钟
+        
+        try:
+            # 获取禁用前的状态
+            status_before = self.scheduler.quiet_hours_manager.get_status()
+            current_period_before = status_before['current_period']
+            
+            self.scheduler.quiet_hours_manager.temporarily_disable_quiet_hours(duration)
+            
+            print(f"⏸️ 静默时段已临时禁用 {duration} 分钟")
+            print(f"📝 作用：在指定时间内停止静默时段的自动过滤器调整")
+            
+            # 显示禁用截止时间
+            from datetime import datetime, timedelta
+            disable_until = datetime.now() + timedelta(minutes=duration)
+            print(f"📅 将于 {disable_until.strftime('%H:%M')} 自动重新启用")
+            
+            # 解释当前行为
+            if current_period_before:
+                print(f"🔄 已退出静默时段 '{current_period_before}'，过滤器可能已调整")
+            
+            # 显示当前过滤器状态
+            status = self.scheduler.quiet_hours_manager.get_status()
+            print(f"🎛️ 当前过滤器等级: {status['current_filter_level']}")
+            
+            print(f"\n💡 提示:")
+            print(f"   • 现在可以使用 'filter level <等级>' 命令调整过滤器")
+            print(f"   • 手动调整过滤器将触发用户修改标志，禁用自动调整")
+            print(f"   • 使用 'quiet enable --reset' 可重置用户修改标志")
+            print(f"   • 临时禁用状态会在重启后保持有效")
+            
+        except Exception as e:
+            print(f"禁用静默时段失败: {e}")
+    
+    def enable_quiet_hours(self, args):
+        """重新启用静默时段"""
+        if not self.scheduler:
+            print("错误: 调度器未运行，无法启用静默时段")
+            print("请在守护进程模式下使用此命令")
+            return
+        
+        try:
+            # 如果指定了 --reset 选项，重置用户修改标志
+            if hasattr(args, 'reset') and args.reset:
+                self.scheduler.quiet_hours_manager.reset_user_modification()
+                print("🔄 已重置用户修改标志，静默时段自动调整已恢复")
+            
+            # 重新启用静默时段
+            self.scheduler.quiet_hours_manager.enable_quiet_hours()
+            print("✅ 静默时段已重新启用")
+            
+            # 显示当前状态
+            status = self.scheduler.quiet_hours_manager.get_status()
+            if status['current_period']:
+                print(f"🔇 当前处于静默时段: {status['current_period']}")
+                print(f"🎛️ 过滤器等级已调整为: {status['current_filter_level']}")
+            else:
+                print(f"🔔 当前不在静默时段")
+                
+            # 显示自动调整状态
+            if status['user_modified_filter']:
+                print(f"⚠️ 注意：用户曾手动修改过滤器，自动调整仍被禁用")
+                print(f"💡 使用 'quiet enable --reset' 来重置并恢复自动调整")
+            else:
+                print(f"🤖 自动调整功能已启用")
+                
+        except Exception as e:
+            print(f"启用静默时段失败: {e}")
+    
+    def test_quiet_hours(self, args):
+        """测试指定时间的静默时段判断"""
+        try:
+            from datetime import datetime, date
+            import yaml
+            
+            # 解析时间
+            test_time_str = args.time
+            test_date_str = args.date or datetime.now().strftime('%Y-%m-%d')
+            
+            test_datetime = datetime.strptime(f"{test_date_str} {test_time_str}", '%Y-%m-%d %H:%M')
+            
+            print(f"🧪 测试时间: {test_datetime.strftime('%Y-%m-%d %H:%M')} (周{test_datetime.weekday() + 1})")
+            print("=" * 60)
+            
+            # 加载配置并创建管理器
+            with open('config.yaml', 'r', encoding='utf-8') as f:
+                config = yaml.safe_load(f)
+            
+            from .quiet_hours_filter import QuietHoursFilterManager
+            from .notification_filter import NotificationLevelFilter
+            
+            temp_filter = NotificationLevelFilter('config.yaml')
+            quiet_manager = QuietHoursFilterManager(config, temp_filter)
+            
+            # 检查该时间点是否在静默时段
+            current_period = quiet_manager._get_current_quiet_period(test_datetime)
+            
+            if current_period:
+                print(f"🔇 该时间处于静默时段: {current_period.name}")
+                print(f"📊 时段详情:")
+                print(f"  时间范围: {current_period.start_time} - {current_period.end_time}")
+                print(f"  等级阈值: {current_period.level_threshold.name}")
+                print(f"  适用星期: {current_period.days_of_week}")
+                
+                # 测试不同等级的通知
+                print(f"\n🔔 不同等级通知的处理结果:")
+                from .models import NotificationLevel
+                for level in NotificationLevel:
+                    if level <= current_period.level_threshold:
+                        result = "✅ 通过 (等级足够高)"
+                    else:
+                        result = "🔇 被过滤 (等级不够)"
+                    print(f"  {level.name}: {result}")
+            else:
+                print(f"🔔 该时间不在任何静默时段内，所有通知都会正常发送")
+                
+        except ValueError as e:
+            print(f"时间格式错误: {e}")
+            print("正确格式: HH:MM (如: 14:30)")
+        except Exception as e:
+            print(f"测试失败: {e}")
+            import traceback
+            logger.debug(f"测试异常详情: {traceback.format_exc()}")
 
 
 

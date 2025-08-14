@@ -5,11 +5,12 @@
 
 import json
 import subprocess
-from datetime import datetime, time as datetime_time, timedelta
+from datetime import datetime, time as datetime_time, timedelta, date
 from typing import List, Optional, Dict, Tuple
 import psutil
 
 from .models import QuietHoursPeriod, NotificationLevel, QuietBehavior
+from .timezone_utils import TimeZoneUtils
 
 from logger import logger
 
@@ -17,7 +18,7 @@ from logger import logger
 class QuietHoursManager:
     """静默时段管理器"""
 
-    def __init__(self, config: Dict = None):
+    def __init__(self, config: Optional[Dict] = None):
         self.config = config or {}
         self.quiet_periods = []
         self.respect_focus_assist = self.config.get('respect_focus_assist', True)
@@ -32,24 +33,32 @@ class QuietHoursManager:
                 logger.info("静默时段功能已禁用")
                 return
 
-            # 加载工作日静默时段
-            weekdays = quiet_config.get('weekdays', [])
-            for period_config in weekdays:
-                period = self._create_quiet_period(period_config, [0, 1, 2, 3, 4])  # 周一到周五
-                if period:
-                    self.quiet_periods.append(period)
+            # 加载工作日静默时段 (周一到周五)
+            weekdays_config = quiet_config.get('weekdays', {})
+            if isinstance(weekdays_config, dict):
+                for period_name, period_config in weekdays_config.items():
+                    period_config['name'] = period_name
+                    period = self._create_quiet_period(period_config, [0, 1, 2, 3, 4])
+                    if period:
+                        self.quiet_periods.append(period)
 
-            # 加载周末静默时段
-            weekends = quiet_config.get('weekends', [])
-            for period_config in weekends:
-                period = self._create_quiet_period(period_config, [5, 6])  # 周六、周日
-                if period:
-                    self.quiet_periods.append(period)
+            # 加载周末静默时段 (周六、周日)
+            weekends_config = quiet_config.get('weekends', {})
+            if isinstance(weekends_config, dict):
+                for period_name, period_config in weekends_config.items():
+                    period_config['name'] = period_name
+                    period = self._create_quiet_period(period_config, [5, 6])
+                    if period:
+                        self.quiet_periods.append(period)
 
             logger.info(f"加载了 {len(self.quiet_periods)} 个静默时段")
+            for period in self.quiet_periods:
+                logger.debug(f"静默时段: {period.name} ({period.start_time}-{period.end_time}, 阈值: {period.level_threshold})")
 
         except Exception as e:
             logger.error(f"加载静默时段配置失败: {e}")
+            import traceback
+            logger.error(f"详细错误: {traceback.format_exc()}")
 
     def _create_quiet_period(self, period_config: Dict, default_days: List[int]) -> Optional[QuietHoursPeriod]:
         """创建静默时段对象"""
@@ -86,7 +95,7 @@ class QuietHoursManager:
             logger.error(f"创建静默时段失败: {e}")
             return None
 
-    def is_quiet_time(self, check_time: datetime = None, 
+    def is_quiet_time(self, check_time: Optional[datetime] = None, 
                      notification_level: NotificationLevel = NotificationLevel.NORMAL) -> Tuple[bool, Optional[QuietHoursPeriod]]:
         """
         检查是否处于静默时段
@@ -105,11 +114,12 @@ class QuietHoursManager:
         for period in self.quiet_periods:
             if period.is_in_quiet_hours(check_time):
                 # 检查通知等级是否足够高以打破静默
+                # NotificationLevel是IntEnum，数字越小优先级越高
                 if notification_level <= period.level_threshold:
-                    # 等级足够高，不静默
+                    # 等级足够高（数字小），不静默
                     return False, None
                 else:
-                    # 等级不够高，需要静默
+                    # 等级不够高（数字大），需要静默
                     return True, period
 
         return False, None
@@ -266,18 +276,25 @@ class QuietHoursManager:
         # 这里是一个简化的实现，实际可能需要更复杂的逻辑
         return False
 
-    def get_next_active_time(self, from_time: datetime = None) -> Optional[datetime]:
-        """获取下一个活跃时段的开始时间"""
+    def get_next_active_time(self, from_time: Optional[datetime] = None) -> Optional[datetime]:
+        """获取下一个活跃时段的开始时间 - 返回UTC时间"""
         if from_time is None:
             from_time = datetime.now()
 
-        # 如果当前不在静默时段，返回当前时间
-        is_quiet, current_period = self.is_quiet_time(from_time)
+        # 确保from_time有时区信息，如果没有则假设是本地时间
+        if from_time.tzinfo is None:
+            from_time = TimeZoneUtils.to_utc(from_time)
+        
+        # 转换为本地时间进行计算
+        local_from_time = TimeZoneUtils.to_local(from_time)
+
+        # 如果当前不在静默时段，返回当前时间(UTC)
+        is_quiet, current_period = self.is_quiet_time(local_from_time)
         if not is_quiet:
             return from_time
 
         # 查找当前时间之后最近的活跃时段
-        current_date = from_time.date()
+        current_date = local_from_time.date()
 
         # 检查接下来7天，防止无限循环
         for days_ahead in range(8):
@@ -285,20 +302,21 @@ class QuietHoursManager:
 
             # 对于当前日期，从当前时间开始检查；对于未来日期，从00:00开始
             if days_ahead == 0:
-                start_time = from_time.time()
+                start_time = local_from_time.time()
             else:
                 start_time = datetime_time(0, 0)
 
             # 检查这一天是否有活跃时段
             active_time = self._find_active_time_in_day(check_date, start_time)
             if active_time:
-                return active_time
+                # 转换回UTC时间返回
+                return TimeZoneUtils.to_utc(active_time)
 
         # 如果7天内都找不到活跃时段，返回None
         logger.warning("未来7天内找不到活跃时段")
         return None
 
-    def _find_active_time_in_day(self, check_date: datetime.date, 
+    def _find_active_time_in_day(self, check_date: date, 
                                 from_time: datetime_time) -> Optional[datetime]:
         """在指定日期查找活跃时段"""
         # 生成这一天的时间点列表（每分钟检查一次）
@@ -324,7 +342,7 @@ class QuietHoursManager:
         return None
 
     def should_defer_notification(self, notification_level: NotificationLevel,
-                                current_time: datetime = None) -> Tuple[bool, Optional[datetime]]:
+                                current_time: Optional[datetime] = None) -> Tuple[bool, Optional[datetime]]:
         """
         检查是否应该延后通知
 
@@ -361,7 +379,7 @@ class QuietHoursManager:
             return True
         return False
 
-    def get_active_quiet_periods(self, check_time: datetime = None) -> List[QuietHoursPeriod]:
+    def get_active_quiet_periods(self, check_time: Optional[datetime] = None) -> List[QuietHoursPeriod]:
         """获取当前活跃的静默时段"""
         if check_time is None:
             check_time = datetime.now()

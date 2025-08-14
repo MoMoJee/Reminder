@@ -13,6 +13,7 @@ from .improved_notifier import ImprovedWindowsNotifier as WindowsNotifier
 from .scheduler import SchedulerEngine
 from .cli import ReminderCLI
 from .timezone_utils import TimeZoneUtils
+from .quiet_hours import QuietHoursManager
 
 # 新增模块 - 如果导入失败则设为None
 try:

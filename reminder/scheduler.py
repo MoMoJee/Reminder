@@ -9,6 +9,7 @@ from .models import Reminder, ReminderStatus, NotificationResult, NotificationLe
 from .database import ReminderDatabase
 from .improved_notifier import ImprovedWindowsNotifier as WindowsNotifier
 from .notification_filter import NotificationLevelFilter
+from .quiet_hours_filter import QuietHoursFilterManager
 from .timezone_utils import TimeZoneUtils
 from .database_watcher import DatabaseChangeNotifier
 
@@ -17,14 +18,22 @@ from logger import logger
 class SchedulerEngine:
     """调度引擎核心"""
 
-    def __init__(self, database: ReminderDatabase, notifier: WindowsNotifier, config_path: str = "config.yaml"):
+    def __init__(self, database: ReminderDatabase, notifier: WindowsNotifier, config_path: str = "config.yaml", config_manager=None):
         self.db = database
         self.notifier = notifier
         self.running = False
         self.thread = None
 
+        # 加载配置
+        self.config_path = config_path
+        self.config = self._load_config()
+        self.config_manager = config_manager
+
         # 初始化通知过滤器
         self.notification_filter = NotificationLevelFilter(config_path, database)
+
+        # 初始化基于过滤器的静默时段管理器
+        self.quiet_hours_manager = QuietHoursFilterManager(self.config, self.notification_filter, config_manager)
 
         # 使用优先队列存储触发时间和提醒ID
         # 元素格式: (trigger_timestamp, reminder_id)
@@ -42,6 +51,16 @@ class SchedulerEngine:
 
         logger.info("调度引擎初始化完成")
 
+    def _load_config(self):
+        """加载配置文件"""
+        try:
+            import yaml
+            with open(self.config_path, 'r', encoding='utf-8') as f:
+                return yaml.safe_load(f) or {}
+        except Exception as e:
+            logger.warning(f"加载配置文件失败: {e}")
+            return {}
+
     def start(self):
         """启动调度引擎"""
         if self.running:
@@ -52,6 +71,9 @@ class SchedulerEngine:
         
         # 启动数据库变化监听
         self.db_change_notifier.setup_watcher(self.db.db_path)
+        
+        # 启动静默时段监控
+        self.quiet_hours_manager.start_monitoring()
         
         self.thread = threading.Thread(target=self._run_loop, daemon=True)
         self.thread.start()
@@ -68,6 +90,9 @@ class SchedulerEngine:
 
         self.running = False
         self.wake_event.set()  # 唤醒主循环
+
+        # 停止静默时段监控
+        self.quiet_hours_manager.stop_monitoring()
 
         # 停止数据库监听
         self.db_change_notifier.stop_watcher()
@@ -240,7 +265,7 @@ class SchedulerEngine:
     def _execute_reminder(self, reminder: Reminder) -> NotificationResult:
         """执行提醒通知"""
         try:
-            # 🆕 应用通知过滤器
+            # 🆕 应用通知过滤器（静默时段现在通过过滤器自动处理）
             filter_result = self.notification_filter.process_notification(reminder)
             
             if not filter_result['allow']:
@@ -354,7 +379,6 @@ class SchedulerEngine:
                     original_level_str = queue_data.get('original_level', 'DEBUG')
                     
                     try:
-                        from .models import NotificationLevel
                         original_level = NotificationLevel[original_level_str]
                     except (KeyError, AttributeError):
                         original_level = NotificationLevel.DEBUG
@@ -505,6 +529,9 @@ class SchedulerEngine:
 
     def update_notification_filter_level(self, new_min_level: NotificationLevel) -> int:
         """更新通知过滤等级"""
+        # 通知静默时段管理器用户手动修改了过滤器
+        self.quiet_hours_manager.mark_user_filter_modification()
+        
         return self.notification_filter.update_filter_level(new_min_level)
     
     def set_notification_filter_behavior(self, behavior_str: str):

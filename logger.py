@@ -298,7 +298,87 @@ class ProjectLogger:
         kwargs['exc_info'] = True
         self._log(logging.ERROR, message, *args, **kwargs)
 
+    def reload_config(self):
+        """重新加载配置并更新logger设置"""
+        try:
+            logger_before_level = self.config_level
+            
+            # 重新加载配置
+            self._load_config()
+            
+            # 如果配置有变化，更新logger设置
+            if logger_before_level != self.config_level:
+                # 更新logger级别
+                new_level = getattr(logging, self.config_level.upper(), logging.INFO)
+                self.logger.setLevel(new_level)
+                
+                # 更新控制台处理器级别
+                if hasattr(self, 'console_handler'):
+                    self.console_handler.setLevel(new_level)
+                    
+                self.logger.info(f"日志级别已从 {logger_before_level} 更新为 {self.config_level}")
+            
+            # 检查文件相关配置是否变化
+            new_log_file = self.logs_dir / self.config_file_name
+            if new_log_file != self.log_file:
+                self._update_file_handler()
+                
+        except Exception as e:
+            self.logger.error(f"重新加载日志配置失败: {e}")
 
+    def _update_file_handler(self):
+        """更新文件处理器"""
+        try:
+            # 移除旧的文件处理器
+            if hasattr(self, 'file_handler'):
+                self.logger.removeHandler(self.file_handler)
+                self.file_handler.close()
+            
+            # 更新文件路径
+            self.log_file = self.logs_dir / self.config_file_name
+            
+            # 创建新的文件处理器
+            max_bytes = self._parse_size_string(self.config_max_size)
+            
+            if USE_CONCURRENT_HANDLER and ConcurrentRotatingFileHandler:
+                file_handler = ConcurrentRotatingFileHandler(
+                    filename=str(self.log_file),
+                    maxBytes=max_bytes,
+                    backupCount=self.config_backup_count,
+                    encoding='utf-8'
+                )
+            else:
+                file_handler = RotatingFileHandler(
+                    filename=str(self.log_file),
+                    maxBytes=max_bytes,
+                    backupCount=self.config_backup_count,
+                    encoding='utf-8'
+                )
+            
+            file_handler.setLevel(logging.DEBUG)
+            
+            # 重新设置formatter
+            from logging import Formatter
+            class StackFormatter(Formatter):
+                def format(self, record):
+                    formatted = super().format(record)
+                    if hasattr(record, 'stack_info') and record.stack_info:
+                        formatted += f"\n堆栈信息:\n{record.stack_info}"
+                    return formatted
+            
+            file_formatter = StackFormatter(
+                fmt='%(asctime)s | %(levelname)-8s | %(source_path)s | %(funcName)s:%(lineno)d | %(message)s',
+                datefmt='%Y-%m-%d %H:%M:%S'
+            )
+            file_handler.setFormatter(file_formatter)
+            
+            self.logger.addHandler(file_handler)
+            self.file_handler = file_handler
+            
+            self.logger.info(f"文件处理器已更新: {self.log_file}")
+            
+        except Exception as e:
+            self.logger.error(f"更新文件处理器失败: {e}")
 
     def set_console_level(self, level: int):
         """设置控制台日志等级"""
@@ -358,4 +438,8 @@ def critical_with_stack(message: str, *args, **kwargs):
 def log_call_chain(level: int, message: str, depth: int = 5):
     logger.log_call_chain(level, message, depth)
 
+def reload_logger_config():
+    """重新加载logger配置 - 全局函数"""
+    global logger
+    logger.reload_config()
 

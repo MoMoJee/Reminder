@@ -53,8 +53,28 @@ class NotificationLevelFilter:
         self._restore_mode = False
         self._restored_ids = set()  # 记录刚恢复的通知ID，避免重复过滤
         
+        # 回调函数列表，当过滤器等级被修改时调用
+        self._level_change_callbacks = []
+        
         logger.info(f"通知过滤器初始化: 最低等级={self.config.min_level.name}, 行为={self.config.filtered_behavior.value}")
     
+    def add_level_change_callback(self, callback):
+        """添加过滤器等级变更回调函数"""
+        self._level_change_callbacks.append(callback)
+    
+    def remove_level_change_callback(self, callback):
+        """移除过滤器等级变更回调函数"""
+        if callback in self._level_change_callbacks:
+            self._level_change_callbacks.remove(callback)
+    
+    def _notify_level_change(self, old_level: NotificationLevel, new_level: NotificationLevel, source: str = "unknown"):
+        """通知所有回调函数过滤器等级已变更"""
+        for callback in self._level_change_callbacks:
+            try:
+                callback(old_level, new_level, source)
+            except Exception as e:
+                logger.error(f"过滤器等级变更回调失败: {e}")
+
     def reload_config(self):
         """重新加载配置"""
         try:
@@ -332,9 +352,13 @@ class NotificationLevelFilter:
             'modified_reminder': None
         }
     
-    def update_filter_level(self, new_min_level: NotificationLevel) -> int:
+    def update_filter_level(self, new_min_level: NotificationLevel, source: str = "manual") -> int:
         """
         更新过滤等级，并处理排队的通知
+        
+        Args:
+            new_min_level: 新的最低等级
+            source: 变更来源 ("manual", "quiet_hours", "system")
         
         Returns:
             int: 重新发送的通知数量
@@ -345,7 +369,10 @@ class NotificationLevelFilter:
         # 保存配置到文件
         self._save_config()
         
-        logger.info(f"更新通知过滤等级: {old_level.name} -> {new_min_level.name}")
+        logger.info(f"更新通知过滤等级: {old_level.name} -> {new_min_level.name} (来源: {source})")
+        
+        # 通知所有回调函数
+        self._notify_level_change(old_level, new_min_level, source)
         
         # 如果新等级更宽松，处理排队的通知
         if new_min_level > old_level and self.config.filtered_behavior == FilteredBehavior.QUEUE:
@@ -523,7 +550,92 @@ class NotificationLevelFilter:
         logger.info(f"过滤器启用状态: {old_enabled} -> {enabled}")
     
     def _save_config(self):
-        """保存过滤配置到文件"""
+        """保存过滤配置到文件 - 保留注释和格式"""
+        try:
+            # 读取原始文件内容
+            with open(self.config_path, 'r', encoding='utf-8') as f:
+                lines = f.readlines()
+            
+            # 查找并更新specific配置行
+            updated_lines = []
+            in_level_filter_section = False
+            notifications_section_found = False
+            level_filter_section_found = False
+            
+            i = 0
+            while i < len(lines):
+                line = lines[i]
+                stripped = line.strip()
+                
+                # 检查是否进入notifications部分
+                if stripped.startswith('notifications:'):
+                    notifications_section_found = True
+                    updated_lines.append(line)
+                elif notifications_section_found and stripped.startswith('level_filter:'):
+                    level_filter_section_found = True
+                    in_level_filter_section = True
+                    updated_lines.append(line)
+                elif in_level_filter_section and line.startswith('  ') and ':' in stripped:
+                    # 在level_filter部分内的配置项
+                    if 'min_level:' in stripped:
+                        updated_lines.append(f"    min_level: {self.config.min_level.name}\n")
+                    elif 'filtered_behavior:' in stripped:
+                        updated_lines.append(f"    filtered_behavior: {self.config.filtered_behavior.value}\n")
+                    elif 'enabled:' in stripped:
+                        updated_lines.append(f"    enabled: {str(self.config.enabled).lower()}\n")
+                    elif 'queue_max_age_hours:' in stripped:
+                        updated_lines.append(f"    queue_max_age_hours: {self.config.queue_max_age_hours}\n")
+                    else:
+                        updated_lines.append(line)
+                elif in_level_filter_section and not line.startswith('  '):
+                    # 退出level_filter部分
+                    in_level_filter_section = False
+                    updated_lines.append(line)
+                else:
+                    updated_lines.append(line)
+                
+                i += 1
+            
+            # 如果没有找到level_filter部分，添加它
+            if notifications_section_found and not level_filter_section_found:
+                # 在notifications部分添加level_filter
+                final_lines = []
+                for i, line in enumerate(updated_lines):
+                    final_lines.append(line)
+                    if line.strip().startswith('notifications:'):
+                        # 查找notifications部分的结束，插入level_filter
+                        j = i + 1
+                        while j < len(updated_lines) and (updated_lines[j].startswith('  ') or updated_lines[j].strip() == ''):
+                            final_lines.append(updated_lines[j])
+                            j += 1
+                        
+                        # 插入level_filter配置
+                        final_lines.extend([
+                            "  level_filter:\n",
+                            f"    enabled: {str(self.config.enabled).lower()}\n",
+                            f"    min_level: {self.config.min_level.name}\n", 
+                            f"    filtered_behavior: {self.config.filtered_behavior.value}\n",
+                            f"    queue_max_age_hours: {self.config.queue_max_age_hours}\n"
+                        ])
+                        
+                        # 添加剩余行
+                        final_lines.extend(updated_lines[j:])
+                        break
+                updated_lines = final_lines
+            
+            # 写回文件
+            with open(self.config_path, 'w', encoding='utf-8') as f:
+                f.writelines(updated_lines)
+            
+            logger.info(f"过滤配置已保存到: {self.config_path} (保留原格式)")
+            
+        except Exception as e:
+            logger.error(f"保存过滤配置失败: {e}")
+            # 备用方案：如果精确更新失败，使用原来的方法
+            self._save_config_fallback()
+    
+    def _save_config_fallback(self):
+        """备用的配置保存方法"""
         try:
             # 读取现有配置文件
             with open(self.config_path, 'r', encoding='utf-8') as f:
@@ -547,7 +659,7 @@ class NotificationLevelFilter:
             with open(self.config_path, 'w', encoding='utf-8') as f:
                 yaml.dump(config_data, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
             
-            logger.info(f"过滤配置已保存到: {self.config_path}")
+            logger.warning(f"使用备用方法保存过滤配置: {self.config_path}")
             
         except Exception as e:
-            logger.error(f"保存过滤配置失败: {e}")
+            logger.error(f"备用方法保存过滤配置也失败: {e}")

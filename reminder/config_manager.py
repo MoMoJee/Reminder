@@ -236,6 +236,50 @@ class ConfigManager:
         """获取原始配置数据"""
         return self._raw_config.copy()
 
+    def save_config(self) -> bool:
+        """保存配置到文件"""
+        try:
+            # 确保目录存在
+            self.config_path.parent.mkdir(parents=True, exist_ok=True)
+            
+            with open(self.config_path, 'w', encoding='utf-8') as f:
+                yaml.dump(self._raw_config, f, default_flow_style=False, 
+                         allow_unicode=True, sort_keys=False)
+            
+            logger.info(f"配置文件已保存: {self.config_path}")
+            return True
+            
+        except Exception as e:
+            logger.error(f"保存配置文件失败: {e}")
+            return False
+
+    def update_raw_config(self, key_path: str, value: Any) -> bool:
+        """更新原始配置中的值并保存
+        
+        Args:
+            key_path: 配置键路径，如 'notification_filter.user_modified_filter'
+            value: 要设置的值
+        """
+        try:
+            keys = key_path.split('.')
+            config = self._raw_config
+            
+            # 导航到目标位置
+            for key in keys[:-1]:
+                if key not in config:
+                    config[key] = {}
+                config = config[key]
+            
+            # 设置值
+            config[keys[-1]] = value
+            
+            # 保存配置
+            return self.save_config()
+            
+        except Exception as e:
+            logger.error(f"更新配置失败: {key_path} = {value} - {e}")
+            return False
+
     def reload_config(self) -> bool:
         """重新加载配置"""
         return self.load_config()

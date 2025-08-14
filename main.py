@@ -62,7 +62,7 @@ class ReminderApp:
             self.notifier = WindowsNotifier(notif_config)
 
             # 初始化调度器
-            self.scheduler = SchedulerEngine(self.database, self.notifier)
+            self.scheduler = SchedulerEngine(self.database, self.notifier, config_manager=config_manager)
 
             # 初始化CLI
             self.cli = ReminderCLI(self.database, self.scheduler)
@@ -191,10 +191,15 @@ class ReminderApp:
         """重新加载配置并应用到各组件"""
         try:
             from reminder.config_manager import reload_global_config
+            from logger import reload_logger_config
             
             # 重新加载全局配置
             reload_global_config()
             config_manager = get_config_manager()
+            
+            # 重新加载logger配置
+            reload_logger_config()
+            logger.info("日志配置已重新加载")
             
             # 重新初始化通知器配置
             if self.notifier and hasattr(self.notifier, '_load_config'):

@@ -39,7 +39,7 @@ quiet_hours:
       level_threshold: HIGH
     lunch:
       start: '12:00'
-      end: '13:00'
+      end: '13:30'
       level_threshold: CRITICAL
   weekends:
     night:
@@ -87,7 +87,7 @@ scheduler:
     monitor_dst_transition: true
     power_management: true
 logging:
-  level: WARNING
+  level: INFO
   file: reminder.log
   max_size: 10MB
   backup_count: 5
@@ -108,3 +108,7 @@ debug:
   verbose_logging: false
   rrule_test_mode: false
   quiet_hours_test_mode: false
+notification_filter:
+  user_modified_filter: true
+  temporarily_disabled: false
+  disable_until: null
