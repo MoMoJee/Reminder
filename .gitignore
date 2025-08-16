@@ -5,3 +5,4 @@
 /.vs/
 /.venv/
 /config.yaml
+/test_data/

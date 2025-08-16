@@ -33,6 +33,7 @@ dependencies = [
     "pytz>=2023.3",
     # 系统集成
     "psutil>=5.9.0",
+    "ruamel-yaml>=0.18.14",
 ]
 
 [project.optional-dependencies]

@@ -7,6 +7,8 @@ from datetime import datetime, timedelta
 from typing import Optional, Dict, Any, Tuple
 from threading import Thread, Event
 import time
+import zoneinfo
+import pytz
 
 from .models import NotificationLevel, QuietHoursPeriod
 from .notification_filter import NotificationLevelFilter
@@ -31,6 +33,9 @@ class QuietHoursFilterManager:
         self.monitor_thread = None
         self.check_event = Event()
         
+        # 时区设置
+        self.timezone = self._get_timezone()
+        
         # 状态跟踪
         self.current_quiet_period: Optional[QuietHoursPeriod] = None
         self.original_filter_level: Optional[NotificationLevel] = None
@@ -49,7 +54,97 @@ class QuietHoursFilterManager:
         self.notification_filter.add_level_change_callback(self._on_filter_level_changed)
         
         logger.info(f"静默时段过滤器管理器初始化完成，加载了 {len(self.quiet_periods)} 个时段")
+
+    def _get_timezone(self):
+        """获取配置的时区"""
+        try:
+            quiet_config = self.config.get('quiet_hours', {})
+            timezone_name = quiet_config.get('timezone')
+            
+            if timezone_name:
+                try:
+                    # 优先使用 zoneinfo (Python 3.9+)
+                    import zoneinfo
+                    return zoneinfo.ZoneInfo(timezone_name)
+                except ImportError:
+                    pass
+                except Exception as e:
+                    logger.warning(f"zoneinfo 创建时区失败: {e}")
+                
+                try:
+                    # 回退到 pytz
+                    import pytz
+                    return pytz.timezone(timezone_name)
+                except ImportError:
+                    pass
+                except Exception as e:
+                    logger.warning(f"pytz 创建时区失败: {e}")
+            
+            # 使用系统默认时区
+            try:
+                import zoneinfo
+                return zoneinfo.ZoneInfo('Asia/Shanghai')  # 默认中国时区
+            except ImportError:
+                try:
+                    import pytz
+                    return pytz.timezone('Asia/Shanghai')
+                except ImportError:
+                    pass
+                
+        except Exception as e:
+            logger.error(f"获取时区失败: {e}，使用系统默认时区")
         
+        return None
+
+    def _get_current_time(self) -> datetime:
+        """获取当前时间（带时区）"""
+        if self.timezone:
+            try:
+                if hasattr(self.timezone, 'localize'):
+                    # pytz 时区 - 获取本地时间，然后转换到目标时区
+                    local_now = datetime.now()
+                    # 先获取 UTC 时间
+                    utc_now = datetime.utcnow().replace(tzinfo=pytz.UTC)
+                    # 转换到目标时区
+                    return utc_now.astimezone(self.timezone)
+                else:
+                    # zoneinfo 时区
+                    import zoneinfo
+                    # 获取 UTC 时间并转换到目标时区
+                    utc_now = datetime.now(tz=zoneinfo.ZoneInfo('UTC'))
+                    return utc_now.astimezone(self.timezone)
+            except Exception as e:
+                logger.warning(f"时区转换失败: {e}，使用本地时间")
+        
+        return datetime.now()
+
+    def _now(self) -> datetime:
+        """获取当前时间的便捷方法"""
+        return self._get_current_time()
+        
+    def _now_time(self):
+        """获取当前时间部分（不含日期）"""
+        return self._now().time()
+    
+    def _now_weekday(self) -> int:
+        """获取当前星期几 (0=周一, 6=周日)"""
+        return self._now().weekday()
+
+    def _parse_time_with_timezone(self, time_str: str):
+        """解析时间字符串，支持时区"""
+        try:
+            # 解析基本时间格式 HH:MM
+            time_obj = datetime.strptime(time_str, '%H:%M').time()
+            return time_obj
+        except ValueError:
+            # 尝试其他格式
+            try:
+                time_obj = datetime.strptime(time_str, '%H:%M:%S').time()
+                return time_obj
+            except ValueError:
+                logger.error(f"无法解析时间格式: {time_str}")
+                return datetime.strptime('00:00', '%H:%M').time()
+    
     def _load_quiet_periods(self):
         """从配置加载静默时段"""
         try:
@@ -83,15 +178,14 @@ class QuietHoursFilterManager:
         except Exception as e:
             logger.error(f"加载静默时段配置失败: {e}")
 
-    @staticmethod
-    def _create_quiet_period(name: str, config: Dict, days: list) -> Optional[QuietHoursPeriod]:
+    def _create_quiet_period(self, name: str, config: Dict, days: list) -> Optional[QuietHoursPeriod]:
         """创建静默时段对象"""
         try:
             from .models import NotificationLevel, QuietBehavior
             
-            # 解析时间 - 这里使用本地时间，不涉及UTC转换
-            start_time = datetime.strptime(config.get('start', '00:00'), '%H:%M').time()
-            end_time = datetime.strptime(config.get('end', '00:00'), '%H:%M').time()
+            # 使用新的时区感知时间解析
+            start_time = self._parse_time_with_timezone(config.get('start', '00:00'))
+            end_time = self._parse_time_with_timezone(config.get('end', '00:00'))
             
             # 解析等级阈值
             level_str = config.get('level_threshold', 'HIGH')
@@ -125,7 +219,7 @@ class QuietHoursFilterManager:
                 try:
                     self.disable_until = datetime.fromisoformat(disable_until_str)
                     # 检查是否已经过期
-                    if datetime.now() >= self.disable_until:
+                    if self._now() >= self.disable_until:
                         logger.info("临时禁用已过期，自动恢复")
                         self.temporarily_disabled = False
                         self.disable_until = None
@@ -272,7 +366,7 @@ class QuietHoursFilterManager:
             logger.info("检测到用户手动修改过滤器，停止自动调整")
             return
         
-        now = datetime.now()
+        now = self._now()
         current_period = self._get_current_quiet_period(now)
         
         # 检查静默时段状态是否变化
@@ -347,7 +441,7 @@ class QuietHoursFilterManager:
     def temporarily_disable_quiet_hours(self, duration_minutes: int = 60):
         """临时禁用静默时段"""
         self.temporarily_disabled = True
-        self.disable_until = datetime.now() + timedelta(minutes=duration_minutes)
+        self.disable_until = self._now() + timedelta(minutes=duration_minutes)
         
         # 如果当前在静默时段，恢复原始过滤器
         if self.current_quiet_period and not self.user_modified_filter:
@@ -356,7 +450,8 @@ class QuietHoursFilterManager:
         # 保存临时禁用状态到配置文件
         self._save_temporary_disable_state()
         
-        logger.info(f"静默时段已临时禁用 {duration_minutes} 分钟，直到 {self.disable_until.strftime('%H:%M')}")
+        disable_until_str = self.disable_until.strftime('%H:%M') if self.disable_until else "未知"
+        logger.info(f"静默时段已临时禁用 {duration_minutes} 分钟，直到 {disable_until_str}")
     
     def enable_quiet_hours(self):
         """重新启用静默时段"""
@@ -376,7 +471,7 @@ class QuietHoursFilterManager:
         if not self.temporarily_disabled:
             return False
         
-        if self.disable_until and datetime.now() >= self.disable_until:
+        if self.disable_until and self._now() >= self.disable_until:
             # 自动重新启用
             self.enable_quiet_hours()
             return False
@@ -386,7 +481,7 @@ class QuietHoursFilterManager:
     def _record_filter_change(self, source: str, level: NotificationLevel):
         """记录过滤器变更历史"""
         change_record = {
-            'timestamp': datetime.now(),
+            'timestamp': self._now(),
             'source': source,  # 'system_start', 'quiet_period', 'restore', 'user'
             'level': level,
             'level_name': level.name
@@ -399,7 +494,7 @@ class QuietHoursFilterManager:
             self.filter_change_history = self.filter_change_history[-10:]
         
         if source in ['quiet_period', 'restore', 'system_start']:
-            self.last_auto_change_time = datetime.now()
+            self.last_auto_change_time = self._now()
     
     def detect_user_modification(self) -> bool:
         """检测用户是否手动修改了过滤器"""
@@ -430,7 +525,7 @@ class QuietHoursFilterManager:
             if self.last_auto_change_time:
                 # 如果变更发生在最后一次自动变更之后，认为是用户修改
                 # 这里通过检查时间差来判断
-                time_since_auto = datetime.now() - self.last_auto_change_time
+                time_since_auto = self._now() - self.last_auto_change_time
                 if time_since_auto.total_seconds() > 5:  # 5秒后的变更认为是用户修改
                     logger.info(f"检测到用户手动修改过滤器: {expected_level.name} -> {current_level.name}")
                     self.mark_user_filter_modification()
@@ -448,12 +543,19 @@ class QuietHoursFilterManager:
     
     def get_status(self) -> Dict[str, Any]:
         """获取当前状态信息"""
-        now = datetime.now()
+        now = self._now()
         current_period = self._get_current_quiet_period(now)
+        
+        # 时区信息
+        timezone_name = getattr(self.timezone, 'zone', None) if hasattr(self.timezone, 'zone') else str(self.timezone) if self.timezone else 'Local'
+        if timezone_name == 'None':
+            timezone_name = 'Local'
         
         status = {
             'enabled': self.running,
             'current_time': now.strftime('%H:%M:%S'),
+            'current_time_full': now.strftime('%Y-%m-%d %H:%M:%S'),
+            'timezone': timezone_name,
             'in_quiet_hours': current_period is not None,
             'current_period': current_period.name if current_period else None,
             'user_modified_filter': self.user_modified_filter,
@@ -469,7 +571,7 @@ class QuietHoursFilterManager:
     
     def get_next_quiet_period(self) -> Optional[Tuple[QuietHoursPeriod, datetime]]:
         """获取下一个静默时段及其开始时间"""
-        now = datetime.now()
+        now = self._now()
         
         # 检查今天剩余的静默时段
         for period in self.quiet_periods:
@@ -493,10 +595,11 @@ class QuietHoursFilterManager:
         try:
             # 解析测试时间
             test_datetime = datetime.strptime(test_time, '%H:%M')
+            now_dt = self._now()
             test_datetime = test_datetime.replace(
-                year=datetime.now().year,
-                month=datetime.now().month,
-                day=datetime.now().day
+                year=now_dt.year,
+                month=now_dt.month,
+                day=now_dt.day
             )
             
             # 检查是否在静默时段

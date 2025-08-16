@@ -129,7 +129,6 @@ class PreAlert:
         return main_trigger - self.offset
 
 @dataclass
-@dataclass
 class SnoozeInfo:
     """延后信息"""
     snoozed_at: datetime             # 延后时间

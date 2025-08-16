@@ -10,7 +10,6 @@ from typing import List, Optional, Dict, Tuple
 import psutil
 
 from .models import QuietHoursPeriod, NotificationLevel, QuietBehavior
-from .timezone_utils import TimeZoneUtils
 
 from logger import logger
 
@@ -277,24 +276,17 @@ class QuietHoursManager:
         return False
 
     def get_next_active_time(self, from_time: Optional[datetime] = None) -> Optional[datetime]:
-        """获取下一个活跃时段的开始时间 - 返回UTC时间"""
+        """获取下一个活跃时段的开始时间"""
         if from_time is None:
             from_time = datetime.now()
 
-        # 确保from_time有时区信息，如果没有则假设是本地时间
-        if from_time.tzinfo is None:
-            from_time = TimeZoneUtils.to_utc(from_time)
-        
-        # 转换为本地时间进行计算
-        local_from_time = TimeZoneUtils.to_local(from_time)
-
-        # 如果当前不在静默时段，返回当前时间(UTC)
-        is_quiet, current_period = self.is_quiet_time(local_from_time)
+        # 如果当前不在静默时段，返回当前时间
+        is_quiet, current_period = self.is_quiet_time(from_time)
         if not is_quiet:
             return from_time
 
         # 查找当前时间之后最近的活跃时段
-        current_date = local_from_time.date()
+        current_date = from_time.date()
 
         # 检查接下来7天，防止无限循环
         for days_ahead in range(8):
@@ -302,15 +294,14 @@ class QuietHoursManager:
 
             # 对于当前日期，从当前时间开始检查；对于未来日期，从00:00开始
             if days_ahead == 0:
-                start_time = local_from_time.time()
+                start_time = from_time.time()
             else:
                 start_time = datetime_time(0, 0)
 
             # 检查这一天是否有活跃时段
             active_time = self._find_active_time_in_day(check_date, start_time)
             if active_time:
-                # 转换回UTC时间返回
-                return TimeZoneUtils.to_utc(active_time)
+                return active_time
 
         # 如果7天内都找不到活跃时段，返回None
         logger.warning("未来7天内找不到活跃时段")

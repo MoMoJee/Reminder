@@ -3,6 +3,7 @@
 """
 
 import yaml
+from ruamel.yaml import YAML
 from pathlib import Path
 from typing import Dict, Any, Optional
 from dataclasses import dataclass
@@ -101,6 +102,17 @@ class ConfigManager:
         self.config_path = Path(config_path)
         self._raw_config: Dict[str, Any] = {}
         
+        # 初始化 ruamel.yaml 用于保留注释和格式
+        self.yaml_processor = None
+        try:
+            from ruamel.yaml import YAML
+            self.yaml_processor = YAML()
+            self.yaml_processor.preserve_quotes = True
+            self.yaml_processor.width = 4096
+        except ImportError:
+            self.yaml_processor = None
+            logger.warning("ruamel.yaml 未安装，将使用 PyYAML（不保留注释）")
+        
         # 初始化为默认值，确保不为None
         self._app_config = AppConfig()
         self._database_config = DatabaseConfig()
@@ -121,7 +133,12 @@ class ConfigManager:
                 return False
 
             with open(self.config_path, 'r', encoding='utf-8') as f:
-                self._raw_config = yaml.safe_load(f) or {}
+                if self.yaml_processor:
+                    # 使用 ruamel.yaml 加载（保留注释）
+                    self._raw_config = self.yaml_processor.load(f) or {}
+                else:
+                    # 使用 PyYAML 加载
+                    self._raw_config = yaml.safe_load(f) or {}
 
             self._init_configs_from_raw()
             logger.info(f"配置文件加载成功: {self.config_path}")
@@ -243,8 +260,13 @@ class ConfigManager:
             self.config_path.parent.mkdir(parents=True, exist_ok=True)
             
             with open(self.config_path, 'w', encoding='utf-8') as f:
-                yaml.dump(self._raw_config, f, default_flow_style=False, 
-                         allow_unicode=True, sort_keys=False)
+                if self.yaml_processor:
+                    # 使用 ruamel.yaml 保存（保留注释和格式）
+                    self.yaml_processor.dump(self._raw_config, f)
+                else:
+                    # 使用 PyYAML 保存
+                    yaml.dump(self._raw_config, f, default_flow_style=False, 
+                             allow_unicode=True, sort_keys=False)
             
             logger.info(f"配置文件已保存: {self.config_path}")
             return True

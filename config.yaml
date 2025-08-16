@@ -1,114 +1,177 @@
+# ===================================================================
+# 智能提醒器配置文件
+# ===================================================================
+# 版本: 0.1.7
+# 此文件包含了智能提醒器的所有配置选项
+# 修改后会自动保存，重启应用生效
+
+# -------------------------------------------------------------------
+# 应用基本信息
+# -------------------------------------------------------------------
 app:
-  name: 智能提醒器
-  version: 0.1.3
-  author: MoMoJee
-  startup_delay: 5
+  name: 智能提醒器                    # 应用名称
+  version: 0.1.8                      # 应用版本
+  author: MoMoJee                     # 作者信息
+  startup_delay: 5                    # 启动延迟（秒），避免启动时冲突
+
+# -------------------------------------------------------------------
+# 数据库配置
+# -------------------------------------------------------------------
 database:
-  path: data/reminders.sqlite
-  backup_enabled: true
-  backup_interval: 24h
+  path: data/reminders.sqlite         # 数据库文件路径
+  backup_enabled: true                # 是否启用自动备份
+  backup_interval: 24h                # 备份间隔（小时）
+
+# -------------------------------------------------------------------
+# 通知系统配置
+# -------------------------------------------------------------------
 notifications:
-  default_level: NORMAL
-  win11_integration: true
-  windows_toast_enabled: true
-  powershell_fallback: true
-  persistent_critical: true
-  group_by_tag: true
+  default_level: NORMAL               # 默认通知等级 (CRITICAL/HIGH/NORMAL/LOW/DEBUG)
+  win11_integration: true             # 是否启用 Windows 11 集成
+  windows_toast_enabled: true         # 是否启用 Windows 原生通知
+  powershell_fallback: true           # PowerShell 通知后备方案
+  persistent_critical: true           # 关键通知是否持久显示
+  group_by_tag: true                  # 是否按标签分组通知
+  # 通知过滤器设置
   level_filter:
     enabled: true
-    min_level: CRITICAL
+    min_level: HIGH
     filtered_behavior: queue
     queue_max_age_hours: 24
+  # 不同优先级通知的显示时长（秒）
   duration_by_priority:
-    CRITICAL: 30
-    HIGH: 20
-    NORMAL: 10
-    LOW: 8
-    DEBUG: 5
+    CRITICAL: 30                      # 关键通知显示30秒
+    HIGH: 20                          # 高优先级通知显示20秒
+    NORMAL: 10                        # 普通通知显示10秒
+    LOW: 8                            # 低优先级通知显示8秒
+    DEBUG: 5                          # 调试通知显示5秒
+  # Windows 11 特有功能
   win11_features:
-    quick_actions: true
-    adaptive_layout: true
-    focus_assist_aware: true
-    notification_sounds: true
+    quick_actions: true               # 快速操作按钮
+    adaptive_layout: true             # 自适应布局
+    focus_assist_aware: true          # 专注助手感知
+    notification_sounds: true         # 通知声音
+
+# -------------------------------------------------------------------
+# 静默时段配置
+# -------------------------------------------------------------------
 quiet_hours:
-  enabled: true
+  enabled: true                       # 是否启用静默时段功能
+  timezone: 'Asia/shanghai'           # 时区设置，默认为中国标准时间
+  # 工作日静默时段（周一至周五）
   weekdays:
-    night:
-      start: '22:00'
-      end: 07:00
-      level_threshold: HIGH
-    lunch:
-      start: '12:00'
-      end: '13:30'
-      level_threshold: CRITICAL
+    night:                            # 夜间时段
+      start: '22:00'                  # 开始时间
+      end: '07:00'                    # 结束时间（可跨日）
+      level_threshold: CRITICAL       # 静默时段内的最低通知等级
+    lunch:                            # 午餐时段
+      start: '12:00'                  # 开始时间
+      end: '13:30'                    # 结束时间
+      level_threshold: HIGH           # 静默时段内的最低通知等级
+  # 周末静默时段（周六至周日）
   weekends:
-    night:
-      start: '23:00'
-      end: 09:00
-      level_threshold: HIGH
-    afternoon:
-      start: '14:00'
-      end: '15:00'
-      level_threshold: CRITICAL
-  behavior: DEFER_TO_NEXT_ACTIVE
+    night:                            # 夜间时段
+      start: '23:00'                  # 开始时间
+      end: '09:00'                    # 结束时间（可跨日）
+      level_threshold: CRITICAL       # 静默时段内的最低通知等级
+    afternoon:                        # 下午时段
+      start: '14:00'                  # 开始时间
+      end: '15:00'                    # 结束时间
+      level_threshold: HIGH           # 静默时段内的最低通知等级
+  behavior: DEFER_TO_NEXT_ACTIVE      # 静默时段行为策略
+
+# -------------------------------------------------------------------
+# 重复规则引擎配置 (RRULE)
+# -------------------------------------------------------------------
 rrule:
-  enabled: true
-  max_occurrences: 1000
-  lookahead_days: 365
-  timezone_aware: true
+  enabled: true                       # 是否启用重复规则功能
+  max_occurrences: 1000              # 单个规则最大生成次数
+  lookahead_days: 365                # 预计算天数
+  timezone_aware: true                # 是否启用时区感知
+  # 支持的重复频率
   supported_frequencies:
-  - DAILY
-  - WEEKLY
-  - MONTHLY
-  - YEARLY
+  - DAILY                             # 每日重复
+  - WEEKLY                            # 每周重复
+  - MONTHLY                           # 每月重复
+  - YEARLY                            # 每年重复
+  # 边界情况处理
   boundary_handling:
-    leap_year_aware: true
-    month_end_smart: true
-    dst_transition: true
+    leap_year_aware: true             # 闰年感知
+    month_end_smart: true             # 智能月末处理
+    dst_transition: true              # 夏令时转换处理
+
+# -------------------------------------------------------------------
+# 错过通知处理策略
+# -------------------------------------------------------------------
 miss_policy:
-  default: LATEST_ONLY
+  default: LATEST_ONLY                # 默认策略：仅显示最新的
+  # 按优先级分别设置策略
   by_priority:
-    CRITICAL: IMMEDIATE
-    HIGH: LATEST_ONLY
-    NORMAL: BATCH_SUMMARY
-    LOW: IGNORE
-    DEBUG: IGNORE
+    CRITICAL: IMMEDIATE               # 关键：立即显示
+    HIGH: LATEST_ONLY                 # 高：仅最新的
+    NORMAL: BATCH_SUMMARY             # 普通：批量汇总
+    LOW: IGNORE                       # 低：忽略
+    DEBUG: IGNORE                     # 调试：忽略
+  # 批量汇总设置
   batch_summary:
-    max_items: 10
-    delay_seconds: 300
+    max_items: 10                     # 汇总最大条目数
+    delay_seconds: 300                # 汇总延迟时间（秒）
+
+# -------------------------------------------------------------------
+# 调度引擎配置
+# -------------------------------------------------------------------
 scheduler:
-  max_sleep_duration: 3600
-  min_sleep_duration: 0.1
-  reload_on_startup: true
-  rrule_calculation_threads: 2
+  max_sleep_duration: 3600            # 最大休眠时间（秒）
+  min_sleep_duration: 0.1             # 最小休眠时间（秒）
+  reload_on_startup: true             # 启动时重新加载
+  rrule_calculation_threads: 2        # RRULE 计算线程数
+  # 系统集成功能
   system_integration:
-    monitor_sleep_wake: true
-    monitor_timezone_change: true
-    monitor_dst_transition: true
-    power_management: true
+    monitor_sleep_wake: true          # 监控系统睡眠/唤醒
+    monitor_timezone_change: true     # 监控时区变化
+    monitor_dst_transition: true      # 监控夏令时转换
+    power_management: true            # 电源管理感知
+
+# -------------------------------------------------------------------
+# 日志配置
+# -------------------------------------------------------------------
 logging:
-  level: INFO
-  file: reminder.log
-  max_size: 10MB
-  backup_count: 5
+  level: INFO                         # 日志等级 (DEBUG/INFO/WARNING/ERROR/CRITICAL)
+  file: reminder.log                  # 日志文件名
+  max_size: 10MB                      # 单个日志文件最大大小
+  backup_count: 5                     # 保留的日志文件数量
+  # 详细日志选项
   detailed_logging:
-    rrule_calculation: false
-    notification_delivery: true
-    quiet_hours_logic: true
+    rrule_calculation: false          # RRULE 计算详细日志
+    notification_delivery: true       # 通知发送详细日志
+    quiet_hours_logic: true           # 静默时段逻辑详细日志
+
+# -------------------------------------------------------------------
+# 系统配置
+# -------------------------------------------------------------------
 system:
-  windows_service: false
-  startup_registry: false
-  process_priority: BELOW_NORMAL
+  windows_service: false              # 是否作为 Windows 服务运行
+  startup_registry: false             # 是否注册到启动项
+  process_priority: BELOW_NORMAL      # 进程优先级
+  # Windows 特有功能
   windows_features:
-    focus_assist_detection: true
-    battery_saver_detection: true
-    presentation_mode_detection: true
+    focus_assist_detection: true      # 专注助手检测
+    battery_saver_detection: true     # 节电模式检测
+    presentation_mode_detection: true # 演示模式检测
+
+# -------------------------------------------------------------------
+# 调试配置
+# -------------------------------------------------------------------
 debug:
-  test_notifications: true
-  verbose_logging: false
-  rrule_test_mode: false
-  quiet_hours_test_mode: false
+  test_notifications: true            # 启用测试通知
+  verbose_logging: false              # 详细日志模式
+  rrule_test_mode: false              # RRULE 测试模式
+  quiet_hours_test_mode: false        # 静默时段测试模式
+
+# -------------------------------------------------------------------
+# 通知过滤器状态（自动管理，请勿手动修改）
+# -------------------------------------------------------------------
 notification_filter:
-  user_modified_filter: true
-  temporarily_disabled: false
-  disable_until: null
+  user_modified_filter: false        # 用户是否手动修改过过滤器
+  temporarily_disabled: false        # 静默时段是否临时禁用
+  disable_until:                                    # 临时禁用截止时间

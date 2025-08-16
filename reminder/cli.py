@@ -279,13 +279,46 @@ class ReminderCLI:
             quiet_manager = QuietHoursFilterManager(config, temp_filter)
             
             if reminder.next_trigger:
-                # 使用本地时间检查静默时段
-                local_trigger_time = TimeZoneUtils.to_local(reminder.next_trigger)
-                current_period = quiet_manager._get_current_quiet_period(local_trigger_time)
+                # 使用静默时段管理器的时区来检查
+                # 将 UTC 时间转换为配置的时区时间
+                if quiet_manager.timezone:
+                    if hasattr(quiet_manager.timezone, 'localize'):
+                        # pytz 时区
+                        try:
+                            # 如果 next_trigger 是 naive datetime，假设它是 UTC
+                            if reminder.next_trigger.tzinfo is None:
+                                import pytz
+                                utc_trigger = pytz.UTC.localize(reminder.next_trigger)
+                            else:
+                                utc_trigger = reminder.next_trigger
+                            trigger_time_in_tz = utc_trigger.astimezone(quiet_manager.timezone)
+                        except Exception as e:
+                            trigger_time_in_tz = reminder.next_trigger
+                    else:
+                        # zoneinfo 时区
+                        try:
+                            if reminder.next_trigger.tzinfo is None:
+                                import zoneinfo
+                                utc_trigger = reminder.next_trigger.replace(tzinfo=zoneinfo.ZoneInfo('UTC'))
+                            else:
+                                utc_trigger = reminder.next_trigger
+                            trigger_time_in_tz = utc_trigger.astimezone(quiet_manager.timezone)
+                        except Exception as e:
+                            trigger_time_in_tz = reminder.next_trigger
+                else:
+                    # 没有配置时区，使用本地时间
+                    trigger_time_in_tz = TimeZoneUtils.to_local(reminder.next_trigger)
+                
+                current_period = quiet_manager._get_current_quiet_period(trigger_time_in_tz)
+                
+                # 获取时区名称用于显示
+                timezone_name = getattr(quiet_manager.timezone, 'zone', None) if hasattr(quiet_manager.timezone, 'zone') else str(quiet_manager.timezone) if quiet_manager.timezone else 'Local'
+                if timezone_name == 'None':
+                    timezone_name = 'Local'
                 
                 if current_period:
                     print(f"\n⚠️ 静默时段提醒:")
-                    print(f"   触发时间 {local_trigger_time.strftime('%H:%M')} 处于静默时段: {current_period.name}")
+                    print(f"   触发时间 {trigger_time_in_tz.strftime('%H:%M')} ({timezone_name}) 处于静默时段: {current_period.name}")
                     print(f"   该时段过滤阈值: {current_period.level_threshold.name}, 您的提醒级别: {reminder.priority.name}")
                     
                     if reminder.priority > current_period.level_threshold:
@@ -297,7 +330,7 @@ class ReminderCLI:
                     else:
                         print(f"   ✅ 该提醒级别足够高，不会被静默时段影响")
                 else:
-                    print(f"\n✅ 该提醒不在静默时段内，将正常发送")
+                    print(f"\n✅ 该提醒不在静默时段内，将正常发送 (时区: {timezone_name})")
                     
         except Exception as e:
             # 静默时段检查失败不影响提醒创建
@@ -850,6 +883,10 @@ class ReminderCLI:
                 print(f"  临时状态: ✅ 正常运行")
             
             print(f"\n⏰ 当前状态:")
+            if status.get('timezone'):
+                print(f"  时区: {status['timezone']}")
+                print(f"  当前时间: {status.get('current_time_full', status['current_time'])}")
+            
             if status['current_period']:
                 print(f"  当前时段: 🔇 {status['current_period']}")
             else:
@@ -1001,10 +1038,7 @@ class ReminderCLI:
             
             test_datetime = datetime.strptime(f"{test_date_str} {test_time_str}", '%Y-%m-%d %H:%M')
             
-            print(f"🧪 测试时间: {test_datetime.strftime('%Y-%m-%d %H:%M')} (周{test_datetime.weekday() + 1})")
-            print("=" * 60)
-            
-            # 加载配置并创建管理器
+            # 创建管理器来获取时区信息
             with open('config.yaml', 'r', encoding='utf-8') as f:
                 config = yaml.safe_load(f)
             
@@ -1013,6 +1047,28 @@ class ReminderCLI:
             
             temp_filter = NotificationLevelFilter('config.yaml')
             quiet_manager = QuietHoursFilterManager(config, temp_filter)
+            
+            # 将测试时间转换为配置的时区
+            if quiet_manager.timezone:
+                try:
+                    # 尝试 pytz 的 localize 方法
+                    localize_method = getattr(quiet_manager.timezone, 'localize', None)
+                    if localize_method:
+                        test_datetime = localize_method(test_datetime)
+                    else:
+                        # 如果没有 localize 方法，则是 zoneinfo 时区
+                        test_datetime = test_datetime.replace(tzinfo=quiet_manager.timezone)
+                except Exception as e:
+                    logger.warning(f"时区转换失败: {e}")
+            
+            # 获取时区信息
+            timezone_name = getattr(quiet_manager.timezone, 'zone', None) if hasattr(quiet_manager.timezone, 'zone') else str(quiet_manager.timezone) if quiet_manager.timezone else 'Local'
+            if timezone_name == 'None':
+                timezone_name = 'Local'
+            
+            print(f"🧪 测试时间: {test_datetime.strftime('%Y-%m-%d %H:%M')} (周{test_datetime.weekday() + 1})")
+            print(f"🌍 时区: {timezone_name}")
+            print("=" * 60)
             
             # 检查该时间点是否在静默时段
             current_period = quiet_manager._get_current_quiet_period(test_datetime)
