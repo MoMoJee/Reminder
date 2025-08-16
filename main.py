@@ -1,10 +1,19 @@
 """
 智能提醒器 - 主程序入口
-TODO create 时，时区参数貌似没有效果，命令输出仍旧为本地时间，且也没有呈现时间差。然后数据库存的也是 local
-TODO 弹出框的格式，包括标题、内容、时间、按钮等等。这些如何控制？为何每次我都会看到一条"提示：如果您看到这条通知，请点击确认收到"。此外不同级别的通知图标有何区别？
+TODO 弹出框的格式，包括标题、内容、时间、按钮等等。这些如何控制？为何每次我都会看到一条"提示：如果您看到这条通知，请点击确认收到"。此外不同级别的通知图标有何区别？以及那些被置入队列的通知显示的时间怎么一直是当前时间？不应该是设定时间吗？而且也没有提示说这是被置入，应该加上。此外在守护进程停止期间新增的提示、新增在当前时间之前的提示（尽管这个操作很没用）也是类似的道理
 TODO stats 命令希望可以更加详尽
 TODO 时区，logger 等级，quiet 设定等，热重载仍旧有些困难（或根本没有）。感觉可以加一些命令来修改这些配置而不是手动，然后加回调通知守护。不然检查文件更改比较麻烦（或者察觉到文件更改自动重启也行）
 TODO RRule 怎么用
+TODO 配置
+  # 不同优先级通知的显示时长（秒）
+  duration_by_priority:
+    CRITICAL: 30                      # 关键通知显示30秒
+    HIGH: 20                          # 高优先级通知显示20秒
+    NORMAL: 10                        # 普通通知显示10秒
+    LOW: 8                            # 低优先级通知显示8秒
+    DEBUG: 5                          # 调试通知显示5秒
+  中，CRITICAL 一直不消失，其他的会消失但是时间略长于这里的设定。不知道是巧合还是这个设置根本没有生效
+TODO 貌似每新增一次提醒就会增加一些（约0.2mb）内存占用。虽然问题不大但是挺烦的
 """
 
 import signal
@@ -42,6 +51,11 @@ class ReminderApp:
 
             # 加载配置
             config_manager = get_config_manager()
+
+            # 初始化全局时区管理器
+            from reminder.global_timezone import get_global_timezone_manager
+            timezone_manager = get_global_timezone_manager()
+            timezone_manager.initialize(config_manager)
 
             # 初始化数据库（使用配置中的路径）
             db_path = config_manager.database.path

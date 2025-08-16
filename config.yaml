@@ -10,9 +10,19 @@
 # -------------------------------------------------------------------
 app:
   name: 智能提醒器                    # 应用名称
-  version: 0.1.8                      # 应用版本
+  version: 0.1.9                      # 应用版本
   author: MoMoJee                     # 作者信息
   startup_delay: 5                    # 启动延迟（秒），避免启动时冲突
+
+# -------------------------------------------------------------------
+# 全局时区配置
+# -------------------------------------------------------------------
+timezone:
+  application_timezone: 'Asia/shanghai'  # 应用运行时区（优先级最高）
+  consistency_check: true                # 是否启用时区一致性检查
+  mismatch_behavior: 'warn'              # 检查时的行为：warn/error/ignore
+  allow_override: true                   # 是否允许模块和命令行override时区
+  show_offset_in_logs: true              # 是否在日志中显示时区偏移信息
 
 # -------------------------------------------------------------------
 # 数据库配置
@@ -35,7 +45,7 @@ notifications:
   # 通知过滤器设置
   level_filter:
     enabled: true
-    min_level: HIGH
+    min_level: DEBUG
     filtered_behavior: queue
     queue_max_age_hours: 24
   # 不同优先级通知的显示时长（秒）
@@ -57,7 +67,7 @@ notifications:
 # -------------------------------------------------------------------
 quiet_hours:
   enabled: true                       # 是否启用静默时段功能
-  timezone: 'Asia/shanghai'           # 时区设置，默认为中国标准时间
+  timezone: null                      # 时区设置，null表示使用全局时区配置
   # 工作日静默时段（周一至周五）
   weekdays:
     night:                            # 夜间时段
@@ -172,6 +182,6 @@ debug:
 # 通知过滤器状态（自动管理，请勿手动修改）
 # -------------------------------------------------------------------
 notification_filter:
-  user_modified_filter: false        # 用户是否手动修改过过滤器
+  user_modified_filter: true         # 用户是否手动修改过过滤器
   temporarily_disabled: false        # 静默时段是否临时禁用
   disable_until:                                    # 临时禁用截止时间

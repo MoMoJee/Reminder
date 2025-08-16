@@ -181,6 +181,18 @@ class ReminderCLI:
         quiet_test_parser.add_argument('--date', help='测试日期 (YYYY-MM-DD 格式，默认今天)', default=None)
         quiet_test_parser.set_defaults(func=self.test_quiet_hours)
 
+        # 时区管理命令
+        timezone_parser = subparsers.add_parser('timezone', help='时区管理')
+        timezone_subparsers = timezone_parser.add_subparsers(title='时区命令', dest='timezone_command')
+        
+        # 时区信息查看
+        tz_info_parser = timezone_subparsers.add_parser('info', help='显示时区信息')
+        tz_info_parser.set_defaults(func=self.show_timezone_info)
+        
+        # 时区检查
+        tz_check_parser = timezone_subparsers.add_parser('check', help='检查时区配置')
+        tz_check_parser.set_defaults(func=self.check_timezone)
+
         return parser
 
     def create_reminder(self, args):
@@ -198,12 +210,58 @@ class ReminderCLI:
         # 解析标签
         tags = [tag.strip() for tag in args.tags.split(',')] if args.tags else []
 
+        # 解析时区设置
+        from .models import TimeZoneHandling
+        from .global_timezone import get_global_timezone_manager
+        
+        # 获取全局时区管理器
+        global_tz_manager = get_global_timezone_manager()
+        
+        # 确定有效时区（优先级：命令行 > 全局配置 > 系统本地）
+        if args.timezone:
+            # 用户明确指定时区
+            effective_timezone = args.timezone
+            timezone_source = "命令行指定"
+        else:
+            # 使用全局配置时区
+            effective_timezone = global_tz_manager.get_application_timezone()
+            timezone_source = "全局配置"
+        
+        # 验证时区有效性
+        if not TimeZoneUtils.validate_timezone(effective_timezone):
+            print(f"错误: 无效的时区参数 '{effective_timezone}' (来源: {timezone_source})")
+            print("支持的时区格式:")
+            print("  - UTC")
+            print("  - Asia/Shanghai")
+            print("  - Asia/Hong_Kong")
+            print("  - Europe/London")
+            print("  - America/New_York")
+            return
+        
+        # 设置时区处理方式
+        if effective_timezone.upper() == 'UTC':
+            timezone_handling = TimeZoneHandling.UTC
+            offset_info = TimeZoneUtils.get_timezone_offset_info('UTC')
+            print(f"使用时区: UTC ({offset_info}) - {timezone_source}")
+        else:
+            timezone_handling = TimeZoneHandling.SPECIFIC
+            specific_timezone = effective_timezone
+            offset_info = TimeZoneUtils.get_timezone_offset_info(effective_timezone)
+            print(f"使用时区: {effective_timezone} ({offset_info}) - {timezone_source}")
+            
+        # 如果使用的是全局配置且与系统时区不同，给出提示
+        if not args.timezone and effective_timezone != global_tz_manager.get_system_timezone():
+            print(f"💡 提示: 输入的时间将被理解为 {effective_timezone} 时区的时间")
+            print(f"    如需使用系统本地时区({global_tz_manager.get_system_timezone()})，请使用 --timezone 参数明确指定")
+
         # 创建提醒对象
         reminder = Reminder(
             title=args.title,
             content=args.content,
             tags=tags,
-            priority=priority
+            priority=priority,
+            timezone_handling=timezone_handling,
+            specific_timezone=specific_timezone
         )
 
         # 解析时间
@@ -213,19 +271,34 @@ class ReminderCLI:
 
         if args.time:
             try:
-                # 解析时间字符串
+                # 解析时间字符串，使用有效时区
                 if ' ' in args.time:
                     # 包含日期和时间
-                    trigger_time = TimeZoneUtils.parse_datetime_input(args.time, input_timezone=args.timezone)  # TODO 这里缺少时区的检查机制和提示
+                    trigger_time = TimeZoneUtils.parse_datetime_input(args.time, input_timezone=effective_timezone)
                 else:
                     # 只有日期，默认时间为当前时间
                     current_time = datetime.now().strftime('%H:%M:%S')
-                    trigger_time = TimeZoneUtils.parse_datetime_input(args.time, current_time, args.timezone)
+                    trigger_time = TimeZoneUtils.parse_datetime_input(args.time, current_time, effective_timezone)
                 
                 reminder.trigger_at = trigger_time
                 reminder.next_trigger = trigger_time
                 
-                print(f"触发时间设置为: {TimeZoneUtils.format_for_display(trigger_time)}")
+                # 显示时区转换信息
+                local_time = TimeZoneUtils.to_local(trigger_time)
+                utc_time = TimeZoneUtils.ensure_utc(trigger_time)
+                
+                print(f"触发时间设置完成:")
+                if effective_timezone.upper() == 'UTC':
+                    print(f"  UTC时间: {utc_time.strftime('%Y-%m-%d %H:%M:%S UTC')}")
+                    print(f"  本地时间: {local_time.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+                elif effective_timezone != global_tz_manager.get_system_timezone():
+                    print(f"  指定时区({effective_timezone}): {args.time}")
+                    print(f"  UTC时间: {utc_time.strftime('%Y-%m-%d %H:%M:%S UTC')}")
+                    print(f"  本地时间: {local_time.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+                else:
+                    print(f"  本地时间: {local_time.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+                    print(f"  UTC时间: {utc_time.strftime('%Y-%m-%d %H:%M:%S UTC')}")
+                    
             except ValueError as e:
                 print(f"错误: 时间格式不正确 - {e}")
                 print("正确格式: YYYY-MM-DD HH:MM:SS 或 YYYY-MM-DD")
@@ -391,10 +464,18 @@ class ReminderCLI:
             for i, reminder in enumerate(reminders, 1):
                 next_trigger_display = TimeZoneUtils.format_for_display(reminder.next_trigger, local_time=True) if reminder.next_trigger else 'N/A'
                 
+                # 时区信息显示
+                from .models import TimeZoneHandling
+                timezone_info = ""
+                if reminder.timezone_handling == TimeZoneHandling.UTC:
+                    timezone_info = " (UTC)"
+                elif reminder.timezone_handling == TimeZoneHandling.SPECIFIC and reminder.specific_timezone:
+                    timezone_info = f" ({reminder.specific_timezone})"
+                
                 print(f"[{i}] {reminder.title}")
                 print(f"    ID: {reminder.id}")  # 完整ID，便于复制
                 print(f"    状态: {reminder.status.value} | 优先级: {reminder.priority.name}")
-                print(f"    下次触发: {next_trigger_display}")
+                print(f"    下次触发: {next_trigger_display}{timezone_info}")
                 if reminder.tags:
                     print(f"    标签: {', '.join(reminder.tags)}")
                 print()  # 空行分隔
@@ -414,21 +495,100 @@ class ReminderCLI:
         print(f"优先级: {reminder.priority.name}")
         print(f"状态: {reminder.status.value}")
 
+        # 显示时区设置信息
+        from .models import TimeZoneHandling
+        if reminder.timezone_handling == TimeZoneHandling.UTC:
+            print(f"时区设置: UTC")
+        elif reminder.timezone_handling == TimeZoneHandling.SPECIFIC and reminder.specific_timezone:
+            print(f"时区设置: {reminder.specific_timezone}")
+        else:
+            print(f"时区设置: 本地时区")
+
         if reminder.trigger_at:
-            print(f"触发时间: {TimeZoneUtils.format_for_display(reminder.trigger_at, local_time=True)}")
+            utc_time = TimeZoneUtils.ensure_utc(reminder.trigger_at)
+            local_time = TimeZoneUtils.to_local(reminder.trigger_at)
+            
+            print(f"触发时间:")
+            print(f"  本地时间: {local_time.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+            print(f"  UTC时间: {utc_time.strftime('%Y-%m-%d %H:%M:%S UTC')}")
+            
         elif reminder.duration:
             print(f"倒计时时长: {reminder.duration}")
             if reminder.countdown_start:
                 print(f"开始时间: {TimeZoneUtils.format_for_display(reminder.countdown_start, local_time=True)}")
 
         if reminder.next_trigger:
-            print(f"下次触发: {TimeZoneUtils.format_for_display(reminder.next_trigger)}")
+            next_local = TimeZoneUtils.to_local(reminder.next_trigger)
+            next_utc = TimeZoneUtils.ensure_utc(reminder.next_trigger)
+            print(f"下次触发:")
+            print(f"  本地时间: {next_local.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+            print(f"  UTC时间: {next_utc.strftime('%Y-%m-%d %H:%M:%S UTC')}")
 
         print(f"创建时间: {TimeZoneUtils.format_for_display(reminder.created_at)}")
         print(f"更新时间: {TimeZoneUtils.format_for_display(reminder.updated_at)}")
 
         if reminder.last_triggered:
             print(f"最后触发: {TimeZoneUtils.format_for_display(reminder.last_triggered)}")
+
+    def show_timezone_info(self, args):
+        """显示时区信息"""
+        try:
+            from .global_timezone import get_global_timezone_manager
+            timezone_manager = get_global_timezone_manager()
+            
+            info = timezone_manager.get_timezone_info()
+            
+            print("\n时区配置信息:")
+            print(f"应用时区: {info['application_timezone']}")
+            print(f"系统时区: {info['system_timezone']}")
+            print(f"一致性检查: {'启用' if info['consistency_check'] else '禁用'}")
+            print(f"不匹配行为: {info['mismatch_behavior']}")
+            print(f"允许覆盖: {'是' if info['allow_override'] else '否'}")
+            print(f"时区是否一致: {'是' if info['is_consistent'] else '否'}")
+            
+            if not info['is_consistent']:
+                print(f"\n⚠️  警告: 应用时区与系统时区不一致")
+                print(f"  建议: 确保系统时区设置正确，或修改配置文件中的 timezone.application_timezone")
+                
+        except Exception as e:
+            print(f"获取时区信息失败: {e}")
+    
+    def check_timezone(self, args):
+        """检查时区配置"""
+        try:
+            from .global_timezone import get_global_timezone_manager
+            timezone_manager = get_global_timezone_manager()
+            
+            print("正在检查时区配置...")
+            
+            # 重新执行一致性检查
+            info = timezone_manager.get_timezone_info()
+            
+            if info['is_consistent']:
+                print("✅ 时区配置检查通过")
+                print(f"   应用时区和系统时区都是: {info['application_timezone']}")
+            else:
+                print("⚠️  时区配置不一致")
+                print(f"   应用时区: {info['application_timezone']}")
+                print(f"   系统时区: {info['system_timezone']}")
+                
+                if info['mismatch_behavior'] == 'warn':
+                    print("   当前配置: 仅警告，将使用应用时区")
+                elif info['mismatch_behavior'] == 'error':
+                    print("   当前配置: 严格模式，将阻止启动")
+                else:
+                    print("   当前配置: 忽略不一致")
+                    
+            # 验证时区有效性
+            app_tz = info['application_timezone']
+            if timezone_manager._validate_timezone(app_tz):
+                offset_display = timezone_manager._get_timezone_offset_display(app_tz)
+                print(f"✅ 应用时区有效: {app_tz} ({offset_display})")
+            else:
+                print(f"❌ 应用时区无效: {app_tz}")
+                
+        except Exception as e:
+            print(f"时区检查失败: {e}")
 
     def edit_reminder(self, args):
         """编辑提醒"""

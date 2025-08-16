@@ -302,6 +302,32 @@ class ConfigManager:
             logger.error(f"更新配置失败: {key_path} = {value} - {e}")
             return False
 
+    def get_nested_config(self, key_path: str, default_value: Any = None) -> Any:
+        """
+        获取嵌套配置值
+        
+        Args:
+            key_path: 配置键路径，如 'timezone.application_timezone'
+            default_value: 默认值
+            
+        Returns:
+            配置值或默认值
+        """
+        try:
+            keys = key_path.split('.')
+            value = self._raw_config
+            
+            for key in keys:
+                if isinstance(value, dict) and key in value:
+                    value = value[key]
+                else:
+                    return default_value
+                    
+            return value
+        except Exception as e:
+            logger.warning(f"获取嵌套配置失败: {key_path} - {e}")
+            return default_value
+
     def reload_config(self) -> bool:
         """重新加载配置"""
         return self.load_config()
