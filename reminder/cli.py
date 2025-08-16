@@ -318,6 +318,12 @@ class ReminderCLI:
             print("错误: 必须指定触发时间(-t)或倒计时时长(-d)")
             return
 
+        # 🆕 检测守护进程状态并设置上下文
+        daemon_status = self._check_daemon_status()
+        if not daemon_status['running']:
+            reminder.set_notification_context('daemon_offline', True)
+            reminder.set_notification_context('created_when_offline', True)
+
         # 保存到数据库
         if self.db.save_reminder(reminder):
             print(f"创建提醒成功: {reminder.id}")
@@ -1257,6 +1263,16 @@ class ReminderCLI:
             print("正确格式: HH:MM (如: 14:30)")
         except Exception as e:
             print(f"测试失败: {e}")
+
+    def _check_daemon_status(self) -> dict:
+        """检查守护进程状态"""
+        try:
+            from .process_manager import ProcessManager
+            process_manager = ProcessManager()
+            return process_manager.get_daemon_status()
+        except Exception as e:
+            logger.debug(f"检查守护进程状态失败: {e}")
+            return {'running': False, 'error': str(e)}
             import traceback
             logger.debug(f"测试异常详情: {traceback.format_exc()}")
 

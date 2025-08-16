@@ -200,6 +200,11 @@ class Reminder:
     last_triggered: Optional[datetime] = None
     next_trigger: Optional[datetime] = None
 
+    # 🆕 通知上下文和显示增强
+    notification_context: Optional[Dict[str, Any]] = field(default_factory=dict)  # 通知上下文信息
+    original_trigger_time: Optional[datetime] = None       # 原始设定时间（用于显示）
+    display_metadata: Optional[Dict[str, Any]] = field(default_factory=dict)     # 显示元数据
+
     # 统计信息
     trigger_count: int = 0                        # 总触发次数
     miss_count: int = 0                          # 错过次数
@@ -207,6 +212,22 @@ class Reminder:
 
     def __post_init__(self):
         """计算实际触发时间并初始化默认值"""
+        # 🆕 初始化新字段的默认值
+        if self.notification_context is None:
+            self.notification_context = {}
+        if self.display_metadata is None:
+            self.display_metadata = {}
+        
+        # 🆕 保存原始触发时间用于显示
+        if self.original_trigger_time is None:
+            if self.trigger_at:
+                self.original_trigger_time = self.trigger_at
+            elif self.duration and self.countdown_start:
+                self.original_trigger_time = self.countdown_start + self.duration
+            elif self.duration:
+                # 倒计时从现在开始
+                self.original_trigger_time = TimeZoneUtils.now_utc() + self.duration
+
         # 统一时区处理
         self._normalize_timezone()
         self._calculate_next_trigger()
@@ -418,6 +439,77 @@ class Reminder:
                 return "已过期"
         else:
             return "未设置"
+
+    # 🆕 通知上下文管理方法
+    def set_notification_context(self, key: str, value: Any):
+        """设置通知上下文"""
+        if self.notification_context is None:
+            self.notification_context = {}
+        self.notification_context[key] = value
+        self.updated_at = TimeZoneUtils.now_utc()
+
+    def get_notification_context(self, key: str, default: Any = None) -> Any:
+        """获取通知上下文"""
+        if self.notification_context is None:
+            return default
+        return self.notification_context.get(key, default)
+
+    def is_from_queue(self) -> bool:
+        """检查是否来自队列恢复"""
+        return self.get_notification_context('from_queue', False)
+
+    def is_delayed_notification(self) -> bool:
+        """检查是否为延迟通知"""
+        if not self.original_trigger_time or not self.next_trigger:
+            return False
+        
+        # 确保两个时间都是UTC或都是本地时间
+        orig_time = self.original_trigger_time
+        next_time = self.next_trigger
+        
+        # 如果一个有时区一个没有，统一转换为无时区的UTC时间
+        if orig_time.tzinfo != next_time.tzinfo:
+            if orig_time.tzinfo is not None:
+                orig_time = orig_time.replace(tzinfo=None)
+            if next_time.tzinfo is not None:
+                next_time = next_time.replace(tzinfo=None)
+        
+        # 如果当前触发时间比原始时间晚超过1分钟，认为是延迟
+        delay_threshold = timedelta(minutes=1)
+        return (next_time - orig_time) > delay_threshold
+
+    def get_delay_info(self) -> Optional[str]:
+        """获取延迟信息"""
+        if not self.is_delayed_notification():
+            return None
+        
+        if not self.next_trigger or not self.original_trigger_time:
+            return None
+        
+        # 确保时区一致
+        orig_time = self.original_trigger_time
+        next_time = self.next_trigger
+        
+        if orig_time.tzinfo != next_time.tzinfo:
+            if orig_time.tzinfo is not None:
+                orig_time = orig_time.replace(tzinfo=None)
+            if next_time.tzinfo is not None:
+                next_time = next_time.replace(tzinfo=None)
+            
+        delay = next_time - orig_time
+        if delay.days > 0:
+            return f"延迟 {delay.days} 天"
+        else:
+            hours = int(delay.total_seconds() // 3600)
+            minutes = int((delay.total_seconds() % 3600) // 60)
+            if hours > 0:
+                return f"延迟 {hours}小时{minutes}分钟"
+            else:
+                return f"延迟 {minutes} 分钟"
+
+    def get_display_trigger_time(self) -> Optional[datetime]:
+        """获取用于显示的触发时间（优先使用原始时间）"""
+        return self.original_trigger_time or self.next_trigger
 
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典格式"""

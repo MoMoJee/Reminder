@@ -1,6 +1,5 @@
 """
 智能提醒器 - 主程序入口
-TODO 弹出框的格式，包括标题、内容、时间、按钮等等。这些如何控制？为何每次我都会看到一条"提示：如果您看到这条通知，请点击确认收到"。此外不同级别的通知图标有何区别？以及那些被置入队列的通知显示的时间怎么一直是当前时间？不应该是设定时间吗？而且也没有提示说这是被置入，应该加上。此外在守护进程停止期间新增的提示、新增在当前时间之前的提示（尽管这个操作很没用）也是类似的道理
 TODO stats 命令希望可以更加详尽
 TODO 时区，logger 等级，quiet 设定等，热重载仍旧有些困难（或根本没有）。感觉可以加一些命令来修改这些配置而不是手动，然后加回调通知守护。不然检查文件更改比较麻烦（或者察觉到文件更改自动重启也行）
 TODO RRule 怎么用
@@ -64,15 +63,8 @@ class ReminderApp:
             # 创建数据目录
             Path(db_path).parent.mkdir(exist_ok=True)
 
-            # 初始化通知器（传入配置）
-            notif_config = {
-                'win11_integration': config_manager.notifications.win11_integration,
-                'windows_toast_enabled': config_manager.notifications.windows_toast_enabled,
-                'powershell_fallback': config_manager.notifications.powershell_fallback,
-                'persistent_critical': config_manager.notifications.persistent_critical,
-                'duration_by_priority': config_manager.notifications.duration_by_priority,
-                'win11_features': config_manager.notifications.win11_features
-            }
+            # 初始化通知器（传入完整的通知配置）
+            notif_config = config_manager._raw_config.get('notifications', {})
             self.notifier = WindowsNotifier(notif_config)
 
             # 初始化调度器
@@ -217,14 +209,7 @@ class ReminderApp:
             
             # 重新初始化通知器配置
             if self.notifier and hasattr(self.notifier, '_load_config'):
-                notif_config = {
-                    'win11_integration': config_manager.notifications.win11_integration,
-                    'windows_toast_enabled': config_manager.notifications.windows_toast_enabled,
-                    'powershell_fallback': config_manager.notifications.powershell_fallback,
-                    'persistent_critical': config_manager.notifications.persistent_critical,
-                    'duration_by_priority': config_manager.notifications.duration_by_priority,
-                    'win11_features': config_manager.notifications.win11_features
-                }
+                notif_config = config_manager._raw_config.get('notifications', {})
                 self.notifier.config = self.notifier._load_config(notif_config)
                 logger.debug("通知器配置已重新加载")
                 

@@ -14,7 +14,7 @@ from logger import logger
 class AppConfig:
     """应用配置"""
     name: str = "智能提醒器"
-    version: str = "0.1.3"
+    version: str = "0.1.10"
     author: str = "MoMoJee"
     startup_delay: int = 5
 
@@ -36,6 +36,9 @@ class NotificationConfig:
     group_by_tag: bool = True
     duration_by_priority: Optional[Dict[str, int]] = None
     win11_features: Optional[Dict[str, bool]] = None
+    
+    # 🆕 新增格式配置
+    format: Optional[Dict[str, Any]] = None
 
     def __post_init__(self):
         if self.duration_by_priority is None:
@@ -52,6 +55,31 @@ class NotificationConfig:
                 "adaptive_layout": True,
                 "focus_assist_aware": True,
                 "notification_sounds": True
+            }
+        if self.format is None:
+            self.format = {
+                "show_original_time": True,
+                "show_delay_info": True,
+                "show_queue_status": True,
+                "time_format": "%H:%M",
+                "confirmation_prompt": {
+                    "enabled": True,
+                    "text": "💡 提示：如果您看到这个通知，请点击确认收到",
+                    "only_for_priorities": ["CRITICAL", "HIGH"]
+                },
+                "priority_icons": {
+                    "CRITICAL": "🚨",
+                    "HIGH": "⚠️",
+                    "NORMAL": "🔔",
+                    "LOW": "ℹ️",
+                    "DEBUG": "🔧"
+                },
+                "status_tags": {
+                    "from_queue": "[队列恢复]",
+                    "delayed": "[延迟触发]",
+                    "daemon_offline": "[离线新增]",
+                    "pre_alert": "[提前提醒]"
+                }
             }
 
 @dataclass
@@ -188,7 +216,8 @@ class ConfigManager:
             persistent_critical=notif_data.get('persistent_critical', NotificationConfig.persistent_critical),
             group_by_tag=notif_data.get('group_by_tag', NotificationConfig.group_by_tag),
             duration_by_priority=notif_data.get('duration_by_priority', NotificationConfig().duration_by_priority),
-            win11_features=notif_data.get('win11_features', NotificationConfig().win11_features)
+            win11_features=notif_data.get('win11_features', NotificationConfig().win11_features),
+            format=notif_data.get('format', NotificationConfig().format)  # 🆕 添加格式配置
         )
 
         # Scheduler配置

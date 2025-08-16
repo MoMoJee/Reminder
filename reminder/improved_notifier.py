@@ -25,25 +25,19 @@ class ImprovedWindowsNotifier:
     def _load_config(self, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """加载通知配置"""
         if config:
+            # 如果传入了配置，直接使用（已经是完整的notifications配置）
             return config
         
         # 从配置文件加载
         try:
             from .config_manager import get_config_manager
             config_manager = get_config_manager()
-            notif_config = config_manager.notifications
             
-            return {
-                'win11_integration': notif_config.win11_integration,
-                'windows_toast_enabled': notif_config.windows_toast_enabled,
-                'powershell_fallback': notif_config.powershell_fallback,
-                'persistent_critical': notif_config.persistent_critical,
-                'duration_by_priority': notif_config.duration_by_priority,
-                'win11_features': notif_config.win11_features
-            }
+            # 直接返回完整的notifications配置
+            return config_manager._raw_config.get('notifications', {})
+            
         except Exception as e:
-            logger.warning(f"加载通知配置失败，使用默认配置: {e}")
-            return {
+            default_notification_config = {
                 'win11_integration': True,
                 'windows_toast_enabled': False,
                 'powershell_fallback': True,
@@ -62,6 +56,8 @@ class ImprovedWindowsNotifier:
                     'notification_sounds': True
                 }
             }
+            logger.warning(f"加载通知配置失败，使用默认配置: {e}。默认配置 {default_notification_config} 不全，请注意甄别")
+            return default_notification_config
 
     def _detect_best_method(self) -> str:
         """检测最佳通知方法"""
@@ -111,6 +107,114 @@ class ImprovedWindowsNotifier:
         except:
             return False
 
+    # 🆕 智能通知内容构建方法
+    def _build_notification_content(self, reminder: Reminder) -> tuple[str, str]:
+        """构建智能的通知标题和内容"""
+        # 获取格式配置 - 修复：直接从 format 获取
+        format_config = self.config.get('format', {})
+        
+        # 构建标题
+        title = self._build_enhanced_title(reminder, format_config)
+        
+        # 构建消息
+        message = self._build_enhanced_message(reminder, format_config)
+        
+        return title, message
+
+    def _build_enhanced_title(self, reminder: Reminder, format_config: dict) -> str:
+        """构建增强的标题"""
+        # 基础标题
+        base_title = reminder.title or "提醒"
+        
+        # 获取优先级图标
+        priority_icons = format_config.get('priority_icons', {})
+        icon = priority_icons.get(reminder.priority.name, "📢")
+        
+        # 获取显示时间
+        display_time = self._get_display_time(reminder, format_config)
+        
+        # 获取状态标签
+        status_tag = self._get_status_tag(reminder, format_config)
+        
+        # 组合标题
+        enhanced_title = f"{icon} {base_title}"
+        if display_time:
+            enhanced_title += f" ({display_time})"
+        if status_tag:
+            enhanced_title += f" {status_tag}"
+            
+        return enhanced_title
+
+    def _build_enhanced_message(self, reminder: Reminder, format_config: dict) -> str:
+        """构建增强的消息内容"""
+        # 基础消息
+        base_message = reminder.content or "您有一个提醒"
+        
+        # 构建增强消息
+        enhanced_message = base_message
+        
+        # 添加延迟信息
+        if format_config.get('show_delay_info', True):
+            delay_info = reminder.get_delay_info()
+            if delay_info:
+                enhanced_message += f"\n⏰ {delay_info}"
+        
+        # 添加确认提示（基于配置）
+        confirmation_config = format_config.get('confirmation_prompt', {})
+        if self._should_show_confirmation_prompt(reminder, confirmation_config):
+            prompt_text = confirmation_config.get('text', "💡 提示：请确认收到通知")
+            enhanced_message += f"\n\n{prompt_text}"
+        
+        return enhanced_message
+
+    def _get_display_time(self, reminder: Reminder, format_config: dict) -> str:
+        """获取显示时间"""
+        if not format_config.get('show_original_time', True):
+            # 如果配置为不显示原始时间，使用当前时间
+            return datetime.now().strftime(format_config.get('time_format', '%H:%M'))
+        
+        # 优先使用原始设定时间
+        display_time = reminder.get_display_trigger_time()
+        if display_time:
+            # 转换为本地时间显示
+            from .timezone_utils import TimeZoneUtils
+            local_time = TimeZoneUtils.to_local(display_time)
+            return local_time.strftime(format_config.get('time_format', '%H:%M'))
+        
+        # 回退到当前时间
+        return datetime.now().strftime(format_config.get('time_format', '%H:%M'))
+
+    def _get_status_tag(self, reminder: Reminder, format_config: dict) -> str:
+        """获取状态标签"""
+        if not format_config.get('show_queue_status', True):
+            return ""
+        
+        status_tags = format_config.get('status_tags', {})
+        
+        # 检查各种状态
+        if reminder.is_from_queue():
+            return status_tags.get('from_queue', '[队列恢复]')
+        elif reminder.is_delayed_notification():
+            return status_tags.get('delayed', '[延迟触发]')
+        elif reminder.get_notification_context('pre_alert', False):
+            return status_tags.get('pre_alert', '[提前提醒]')
+        elif reminder.get_notification_context('daemon_offline', False):
+            return status_tags.get('daemon_offline', '[离线新增]')
+        
+        return ""
+
+    def _should_show_confirmation_prompt(self, reminder: Reminder, confirmation_config: dict) -> bool:
+        """判断是否应该显示确认提示"""
+        if not confirmation_config.get('enabled', True):
+            return False
+        
+        # 检查优先级限制
+        allowed_priorities = confirmation_config.get('only_for_priorities', [])
+        if allowed_priorities and reminder.priority.name not in allowed_priorities:
+            return False
+        
+        return True
+
     def _is_silent_notification(self, reminder: Reminder) -> bool:
         """检测是否为静默通知"""
         # 检查多个静默通知的标识
@@ -125,18 +229,11 @@ class ImprovedWindowsNotifier:
     def send_notification(self, reminder: Reminder) -> NotificationResult:
         """发送通知"""
         try:
-            title = reminder.title or "提醒"
-            message = reminder.content or "您有一个提醒"
+            # 🆕 智能构建通知标题和内容
+            title, message = self._build_notification_content(reminder)
             
             # 检测是否为静默通知
             is_silent = self._is_silent_notification(reminder)
-            
-            # 添加时间戳到标题，提高可见性
-            timestamp = datetime.now().strftime("%H:%M")
-            enhanced_title = f"🔔 {title} ({timestamp})"
-            
-            # 添加提示信息到消息
-            enhanced_message = f"{message}\n\n💡 提示：如果您看到这个通知，请点击确认收到"
             
             success = False
             method_used = self.notification_method
@@ -148,22 +245,22 @@ class ImprovedWindowsNotifier:
                 time.sleep(0.5)
             
             if self.notification_method == "native_toast":
-                success = self._send_native_toast(enhanced_title, enhanced_message, reminder.priority, is_silent)
+                success = self._send_native_toast(title, message, reminder.priority, is_silent)
             elif self.notification_method == "powershell":
-                success = self._send_powershell_balloon(enhanced_title, enhanced_message, reminder.priority, is_silent)
+                success = self._send_powershell_balloon(title, message, reminder.priority, is_silent)
             else:
-                success = self._send_console_notification(enhanced_title, enhanced_message, reminder.priority, is_silent)
+                success = self._send_console_notification(title, message, reminder.priority, is_silent)
             
             # 如果主方法失败，尝试备选方案
             if not success and self.notification_method != "console":
                 logger.warning(f"{method_used} 通知失败，尝试控制台通知")
-                success = self._send_console_notification(enhanced_title, enhanced_message, reminder.priority, is_silent)
+                success = self._send_console_notification(title, message, reminder.priority, is_silent)
                 method_used = "console"
                 
                 # 如果是高优先级且非静默，额外尝试系统对话框
                 if not is_silent and reminder.priority in [NotificationLevel.CRITICAL, NotificationLevel.HIGH]:
                     try:
-                        self._send_fallback_dialog(title, message)
+                        self._send_fallback_dialog(reminder.title or "提醒", reminder.content or "您有一个提醒")
                     except:
                         pass
 

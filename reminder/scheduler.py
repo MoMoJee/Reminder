@@ -29,6 +29,9 @@ class SchedulerEngine:
         self.config = self._load_config()
         self.config_manager = config_manager
 
+        # 🆕 记录调度器启动时间
+        self.daemon_start_time = TimeZoneUtils.now_utc()
+
         # 初始化通知过滤器
         self.notification_filter = NotificationLevelFilter(config_path, database)
 
@@ -68,6 +71,9 @@ class SchedulerEngine:
             return
 
         self.running = True
+        
+        # 🆕 标记为长时间运行状态
+        self._long_running = True
         
         # 启动数据库变化监听
         self.db_change_notifier.setup_watcher(self.db.db_path)
@@ -265,6 +271,9 @@ class SchedulerEngine:
     def _execute_reminder(self, reminder: Reminder) -> NotificationResult:
         """执行提醒通知"""
         try:
+            # 🆕 设置通知上下文信息
+            self._set_notification_context(reminder)
+            
             # 🆕 应用通知过滤器（静默时段现在通过过滤器自动处理）
             filter_result = self.notification_filter.process_notification(reminder)
             
@@ -299,6 +308,46 @@ class SchedulerEngine:
             error_msg = f"执行提醒时发生异常: {str(e)}"
             logger.error(f"执行提醒异常: {reminder.id} - {error_msg}")
             return NotificationResult(success=False, error_message=error_msg)
+
+    def _set_notification_context(self, reminder: Reminder):
+        """设置通知上下文信息"""
+        try:
+            current_time = TimeZoneUtils.now_utc()
+            
+            # 设置当前触发时间
+            reminder.set_notification_context('triggered_at', current_time.isoformat())
+            
+            # 🆕 不要自动设置 daemon_offline，这个应该在创建提醒时就确定
+            # 这里只设置与触发相关的上下文
+            
+            # 检查是否为延迟通知（但不覆盖已有的队列状态）
+            if not reminder.get_notification_context('from_queue', False) and reminder.is_delayed_notification():
+                reminder.set_notification_context('is_delayed', True)
+                delay_info = reminder.get_delay_info()
+                if delay_info:
+                    reminder.set_notification_context('delay_info', delay_info)
+                
+        except Exception as e:
+            logger.warning(f"设置通知上下文失败: {reminder.id} - {e}")
+
+    def _is_created_during_offline(self, created_at: datetime) -> bool:
+        """检查是否在守护进程离线期间创建（改进版实现）"""
+        # 🆕 更严格的离线检测逻辑
+        try:
+            # 检查守护进程启动时间（如果有记录的话）
+            if hasattr(self, 'daemon_start_time'):
+                # 如果提醒创建时间早于守护进程启动时间，且时间差不大，可能是离线期间
+                if created_at < self.daemon_start_time:
+                    offline_duration = self.daemon_start_time - created_at
+                    # 只有在合理的离线时间窗口内才认为是离线创建（最多24小时）
+                    return offline_duration.total_seconds() < 86400  # 24小时
+            
+            # 如果没有启动时间记录，使用更保守的策略
+            time_diff = TimeZoneUtils.now_utc() - created_at
+            # 只有在很短时间内（30秒）且刚启动时才可能是离线创建
+            return time_diff.total_seconds() < 30 and not hasattr(self, '_long_running')
+        except:
+            return False
 
     def _process_control_commands(self):
         """处理控制命令"""
@@ -389,6 +438,10 @@ class SchedulerEngine:
                         
                         # 从队列中移除
                         self.db.remove_from_queue(reminder.id, 'filtered')
+                        
+                        # 🆕 设置队列恢复上下文
+                        reminder.set_notification_context('from_queue', True)
+                        reminder.set_notification_context('queue_restored_at', TimeZoneUtils.now_utc().isoformat())
                         
                         # 重新激活提醒（如果已完成）
                         if reminder.status.value == 'completed':
