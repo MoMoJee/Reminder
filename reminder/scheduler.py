@@ -223,12 +223,22 @@ class SchedulerEngine:
                     continue
 
                 # 检查触发时间是否匹配（防止过期任务）
-                if not reminder.next_trigger or abs(reminder.next_trigger.timestamp() - trigger_timestamp) > 1:
-                    logger.debug(f"跳过过期任务: {reminder_id}")
-                    continue
+                # 对于重复提醒，检查当前时间是否应该触发
+                if reminder.rrule:
+                    # 重复提醒：检查当前时间是否在触发时间窗口内（允许1分钟偏差）
+                    current_time = datetime.fromtimestamp(trigger_timestamp, tz=timezone.utc)
+                    now = TimeZoneUtils.now_utc()
+                    if abs(now.timestamp() - trigger_timestamp) > 60:  # 超过1分钟就认为过期
+                        logger.debug(f"跳过过期重复任务: {reminder_id} (偏差: {abs(now.timestamp() - trigger_timestamp):.1f}秒)")
+                        continue
+                else:
+                    # 普通提醒：严格检查next_trigger匹配
+                    if not reminder.next_trigger or abs(reminder.next_trigger.timestamp() - trigger_timestamp) > 1:
+                        logger.debug(f"跳过过期任务: {reminder_id}")
+                        continue
 
                 # 执行提醒
-                self._process_single_reminder(reminder)
+                self._process_single_reminder(reminder, trigger_timestamp)
                 processed_count += 1
 
         # 2. 检查所有活跃提醒的提前提醒
@@ -237,9 +247,15 @@ class SchedulerEngine:
         if processed_count > 0 or pre_alert_count > 0:
             logger.info(f"处理了 {processed_count} 个主要提醒，{pre_alert_count} 个提前提醒")
 
-    def _process_single_reminder(self, reminder: Reminder):
+    def _process_single_reminder(self, reminder: Reminder, trigger_timestamp: Optional[float] = None):
         """处理单个提醒"""
         try:
+            # 🆕 使用实际的触发时间戳设置预期触发时间
+            if reminder.rrule and trigger_timestamp:
+                # 将时间戳转换为datetime并设置为预期触发时间
+                expected_time = datetime.fromtimestamp(trigger_timestamp, tz=timezone.utc)
+                reminder.set_notification_context('expected_trigger_time', expected_time.isoformat())
+            
             # 执行通知
             result = self._execute_reminder(reminder)
 

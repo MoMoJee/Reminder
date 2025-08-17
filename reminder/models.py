@@ -460,6 +460,13 @@ class Reminder:
 
     def is_delayed_notification(self) -> bool:
         """检查是否为延迟通知"""
+        # 对于重复提醒，不应该基于original_trigger_time来判断延迟
+        # 因为original_trigger_time是开始时间，而不是具体的触发时间
+        if self.rrule:
+            # 重复提醒的延迟应该通过其他机制判断（例如调度器的实际触发时间）
+            # 这里暂时返回False，避免误判
+            return False
+            
         if not self.original_trigger_time or not self.next_trigger:
             return False
         

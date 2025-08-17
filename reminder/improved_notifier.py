@@ -173,7 +173,21 @@ class ImprovedWindowsNotifier:
             # 如果配置为不显示原始时间，使用当前时间
             return datetime.now().strftime(format_config.get('time_format', '%H:%M'))
         
-        # 优先使用原始设定时间
+        # 🆕 对于重复提醒，优先使用本次预期触发时间
+        if reminder.rrule:
+            expected_time_str = reminder.get_notification_context('expected_trigger_time')
+            if expected_time_str:
+                try:
+                    from dateutil import parser as date_parser
+                    expected_time = date_parser.parse(expected_time_str)
+                    # 转换为本地时间显示
+                    from .timezone_utils import TimeZoneUtils
+                    local_time = TimeZoneUtils.to_local(expected_time)
+                    return local_time.strftime(format_config.get('time_format', '%H:%M'))
+                except:
+                    pass  # 解析失败则继续使用下面的逻辑
+        
+        # 优先使用原始设定时间（对普通提醒有效）
         display_time = reminder.get_display_trigger_time()
         if display_time:
             # 转换为本地时间显示

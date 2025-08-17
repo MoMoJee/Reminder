@@ -2,285 +2,34 @@ Python代码统计详细报告
 ============================================================
 
 项目路径: .
-统计时间: 2025-08-15 00:57:45
+统计时间: 2025-08-16 23:45:21
 
 总体统计:
-  Python文件总数: 35
-  总行数: 10,962
-  代码行数: 7,342
-  注释行数: 1,649
-  空白行数: 1,971
+  Python文件总数: 2
+  总行数: 610
+  代码行数: 230
+  注释行数: 271
+  空白行数: 109
 
 分类统计:
   others:
-    文件数: 4
-    代码行: 497
-    总行数: 966
-
-  main:
-    文件数: 3
-    代码行: 654
-    总行数: 943
-
-  examples:
-    文件数: 1
-    代码行: 319
-    总行数: 430
-
-  tests:
-    文件数: 10
-    代码行: 1,024
-    总行数: 1,466
-
-  core:
-    文件数: 17
-    代码行: 4,848
-    总行数: 7,157
+    文件数: 2
+    代码行: 230
+    总行数: 610
 
 详细文件列表:
 ------------------------------------------------------------
-文件: reminder\cli.py
-  类别: core
-  总行数: 1049
-  代码行: 757
-  注释行: 92
-  空白行: 200
-
-文件: reminder\database.py
-  类别: core
-  总行数: 821
-  代码行: 542
-  注释行: 161
-  空白行: 118
-
-文件: reminder\notification_filter.py
-  类别: core
-  总行数: 666
-  代码行: 459
-  注释行: 84
-  空白行: 123
-
-文件: reminder\quiet_hours_filter.py
-  类别: core
-  总行数: 614
-  代码行: 438
-  注释行: 68
-  空白行: 108
-
-文件: reminder\scheduler.py
-  类别: core
-  总行数: 550
-  代码行: 359
-  注释行: 68
-  空白行: 123
-
-文件: reminder\models.py
-  类别: core
-  总行数: 447
-  代码行: 343
-  注释行: 37
-  空白行: 67
-
-文件: logger.py
-  类别: main
-  总行数: 494
-  代码行: 334
-  注释行: 43
-  空白行: 117
-
-文件: reminder\rrule_parser.py
-  类别: core
-  总行数: 466
-  代码行: 330
-  注释行: 49
-  空白行: 87
-
-文件: examples.py
-  类别: examples
-  总行数: 430
-  代码行: 319
-  注释行: 36
-  空白行: 75
-
-文件: reminder\improved_notifier.py
-  类别: core
-  总行数: 423
-  代码行: 256
-  注释行: 103
-  空白行: 64
-
-文件: reminder\config_manager.py
-  类别: core
-  总行数: 326
-  代码行: 252
-  注释行: 25
-  空白行: 49
-
-文件: reminder\rrule_engine.py
-  类别: core
-  总行数: 341
-  代码行: 238
-  注释行: 33
-  空白行: 70
-
-文件: reminder\quiet_hours.py
-  类别: core
-  总行数: 399
-  代码行: 224
-  注释行: 98
-  空白行: 77
-
-文件: main.py
-  类别: main
-  总行数: 287
-  代码行: 201
-  注释行: 34
-  空白行: 52
-
-文件: usage_demo.py
-  类别: others
-  总行数: 260
-  代码行: 193
-  注释行: 26
-  空白行: 41
-
-文件: test_ultimate_acceptance.py
-  类别: tests
-  总行数: 267
-  代码行: 174
-  注释行: 41
-  空白行: 52
-
-文件: reminder\win11_notifier.py
-  类别: core
-  总行数: 335
-  代码行: 168
-  注释行: 114
-  空白行: 53
-
-文件: quick_test.py
-  类别: tests
-  总行数: 225
-  代码行: 160
-  注释行: 20
-  空白行: 45
-
-文件: reminder\windows_notifier.py
-  类别: core
-  总行数: 209
-  代码行: 144
-  注释行: 35
-  空白行: 30
-
-文件: test_final_acceptance.py
-  类别: tests
-  总行数: 192
-  代码行: 134
-  注释行: 20
-  空白行: 38
-
-文件: reminder\process_manager.py
-  类别: core
-  总行数: 159
-  代码行: 120
-  注释行: 9
-  空白行: 30
-
-文件: config_check.py
-  类别: main
-  总行数: 162
-  代码行: 119
-  注释行: 17
-  空白行: 26
-
 文件: code_line_counter.py
   类别: others
-  总行数: 450
-  代码行: 116
+  总行数: 451
+  代码行: 117
   注释行: 257
   空白行: 77
 
-文件: test_complete_quiet_hours.py
-  类别: tests
-  总行数: 144
-  代码行: 107
-  注释行: 12
-  空白行: 25
-
-文件: timezone_usage_guide.py
+文件: quick_code_stats.py
   类别: others
-  总行数: 130
-  代码行: 97
+  总行数: 159
+  代码行: 113
   注释行: 14
-  空白行: 19
-
-文件: timezone_demo.py
-  类别: others
-  总行数: 126
-  代码行: 91
-  注释行: 12
-  空白行: 23
-
-文件: test_temporary_disable_persistence.py
-  类别: tests
-  总行数: 124
-  代码行: 89
-  注释行: 13
-  空白行: 22
-
-文件: test_user_modification_detection.py
-  类别: tests
-  总行数: 124
-  代码行: 88
-  注释行: 11
-  空白行: 25
-
-文件: reminder\database_watcher.py
-  类别: core
-  总行数: 116
-  代码行: 84
-  注释行: 8
-  空白行: 24
-
-文件: test_persistent_state.py
-  类别: tests
-  总行数: 111
-  代码行: 83
-  注释行: 8
-  空白行: 20
-
-文件: reminder\timezone_utils.py
-  类别: core
-  总行数: 157
-  代码行: 79
-  注释行: 54
-  空白行: 24
-
-文件: test_user_flag_reset_workflow.py
-  类别: tests
-  总行数: 107
-  代码行: 78
-  注释行: 13
-  空白行: 16
-
-文件: test_quick_acceptance.py
-  类别: tests
-  总行数: 107
-  代码行: 67
-  注释行: 17
-  空白行: 23
-
-文件: reminder\__init__.py
-  类别: core
-  总行数: 79
-  代码行: 55
-  注释行: 11
-  空白行: 13
-
-文件: test.py
-  类别: tests
-  总行数: 65
-  代码行: 44
-  注释行: 6
-  空白行: 15
+  空白行: 32
 

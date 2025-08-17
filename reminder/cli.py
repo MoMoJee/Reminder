@@ -4,11 +4,12 @@ import sys
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from .models import Reminder, NotificationLevel, ReminderStatus, MissPolicy, QuietBehavior
+from .models import Reminder, NotificationLevel, ReminderStatus, MissPolicy, QuietBehavior, TimeZoneHandling
 from .database import ReminderDatabase
 from .scheduler import SchedulerEngine
 from .improved_notifier import ImprovedWindowsNotifier as WindowsNotifier
 from .timezone_utils import TimeZoneUtils
+from .rrule_parser import RRuleParser, RRuleBuilder, COMMON_RRULES
 
 # 导入日志
 from logger import logger
@@ -192,6 +193,72 @@ class ReminderCLI:
         # 时区检查
         tz_check_parser = timezone_subparsers.add_parser('check', help='检查时区配置')
         tz_check_parser.set_defaults(func=self.check_timezone)
+
+        # RRule 重复规则管理
+        rrule_parser = subparsers.add_parser('rrule', help='重复规则管理')
+        rrule_subparsers = rrule_parser.add_subparsers(title='重复规则命令', dest='rrule_command')
+        
+        # 创建重复提醒
+        rrule_create_parser = rrule_subparsers.add_parser('create', help='创建重复提醒')
+        rrule_create_parser.add_argument('title', help='提醒标题')
+        rrule_create_parser.add_argument('rrule', help='重复规则 (如: FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR)')
+        rrule_create_parser.add_argument('-c', '--content', help='提醒内容', default='')
+        rrule_create_parser.add_argument('-t', '--time', help='RRule计算起始时间 (YYYY-MM-DD HH:MM:SS) - 实际触发时间由RRule规则决定', required=True)
+        rrule_create_parser.add_argument('-p', '--priority', choices=['critical', 'high', 'normal', 'low', 'debug'], 
+                                        default='normal', help='优先级')
+        rrule_create_parser.add_argument('--tags', help='标签，逗号分隔')
+        rrule_create_parser.add_argument('--timezone', help='时区处理方式', 
+                                        choices=['local', 'utc', 'floating'], default='local')
+        rrule_create_parser.set_defaults(func=self.create_recurring_reminder)
+        
+        # 使用模板创建重复提醒
+        rrule_template_parser = rrule_subparsers.add_parser('template', help='使用模板创建重复提醒')
+        rrule_template_parser.add_argument('title', help='提醒标题')
+        rrule_template_parser.add_argument('template', help='模板名称', 
+                                          choices=['workdays', 'weekends', 'daily', 'weekly', 'monthly', 'yearly'])
+        rrule_template_parser.add_argument('-c', '--content', help='提醒内容', default='')
+        rrule_template_parser.add_argument('-t', '--time', help='RRule计算起始时间 (YYYY-MM-DD HH:MM:SS)', required=True)
+        rrule_template_parser.add_argument('-p', '--priority', choices=['critical', 'high', 'normal', 'low', 'debug'], 
+                                          default='normal', help='优先级')
+        rrule_template_parser.add_argument('--tags', help='标签，逗号分隔')
+        rrule_template_parser.add_argument('--count', type=int, help='限制重复次数')
+        rrule_template_parser.set_defaults(func=self.create_recurring_from_template)
+        
+        # 列出重复提醒
+        rrule_list_parser = rrule_subparsers.add_parser('list', help='列出重复提醒')
+        rrule_list_parser.add_argument('-a', '--all', action='store_true', help='显示所有状态的重复提醒')
+        rrule_list_parser.add_argument('--compact', action='store_true', help='紧凑格式显示')
+        rrule_list_parser.set_defaults(func=self.list_recurring_reminders)
+        
+        # 验证RRule
+        rrule_validate_parser = rrule_subparsers.add_parser('validate', help='验证RRule表达式')
+        rrule_validate_parser.add_argument('rrule', help='要验证的RRule表达式')
+        rrule_validate_parser.set_defaults(func=self.validate_rrule)
+        
+        # 预览RRule触发时间
+        rrule_preview_parser = rrule_subparsers.add_parser('preview', help='预览RRule触发时间')
+        rrule_preview_parser.add_argument('rrule', help='RRule表达式')
+        rrule_preview_parser.add_argument('-s', '--start', help='开始时间 (YYYY-MM-DD HH:MM:SS)', 
+                                         default=datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
+        rrule_preview_parser.add_argument('-n', '--count', type=int, default=10, help='显示的次数 (默认10次)')
+        rrule_preview_parser.add_argument('--timezone', choices=['local', 'utc'], default='local', help='时区显示方式')
+        rrule_preview_parser.set_defaults(func=self.preview_rrule)
+        
+        # RRule构建器
+        rrule_build_parser = rrule_subparsers.add_parser('build', help='交互式RRule构建器')
+        rrule_build_parser.set_defaults(func=self.interactive_rrule_builder)
+        
+        # 修改重复提醒的RRule
+        rrule_edit_parser = rrule_subparsers.add_parser('edit', help='修改重复提醒的规则')
+        rrule_edit_parser.add_argument('id', help='提醒ID')
+        rrule_edit_parser.add_argument('rrule', help='新的RRule表达式')
+        rrule_edit_parser.set_defaults(func=self.edit_recurring_rrule)
+        
+        # 显示重复提醒的详细信息
+        rrule_show_parser = rrule_subparsers.add_parser('show', help='显示重复提醒详情')
+        rrule_show_parser.add_argument('id', help='提醒ID')
+        rrule_show_parser.add_argument('-n', '--next', type=int, default=5, help='显示接下来的N次触发时间')
+        rrule_show_parser.set_defaults(func=self.show_recurring_reminder)
 
         return parser
 
@@ -425,7 +492,7 @@ class ReminderCLI:
             return
         
         try:
-            self.scheduler.quiet_hours_manager.reset_user_modification_flag()
+            self.scheduler.quiet_hours_manager.reset_user_modification()
             print("✅ 已重新启用静默时段自动过滤器调整")
             print("静默时段现在会根据配置自动调整通知过滤等级")
             
@@ -1276,5 +1343,599 @@ class ReminderCLI:
             import traceback
             logger.debug(f"测试异常详情: {traceback.format_exc()}")
 
+    # ======================================
+    # RRule 重复规则相关命令
+    # ======================================
+    
+    def create_recurring_reminder(self, args):
+        """创建重复提醒"""
+        try:
+            # 解析优先级
+            priority_map = {
+                'critical': NotificationLevel.CRITICAL,
+                'high': NotificationLevel.HIGH,
+                'normal': NotificationLevel.NORMAL,
+                'low': NotificationLevel.LOW,
+                'debug': NotificationLevel.DEBUG
+            }
+            priority = priority_map[args.priority]
+            
+            # 解析时区处理方式
+            timezone_map = {
+                'local': TimeZoneHandling.LOCAL,
+                'utc': TimeZoneHandling.UTC,
+                'floating': TimeZoneHandling.FLOATING
+            }
+            timezone_handling = timezone_map[args.timezone]
+            
+            # 解析开始时间并添加时区信息
+            start_time_naive = datetime.strptime(args.time, '%Y-%m-%d %H:%M:%S')
+            
+            # 根据timezone_handling添加时区信息
+            if timezone_handling == TimeZoneHandling.LOCAL:
+                from .global_timezone import get_application_timezone
+                app_tz_name = get_application_timezone()
+                import zoneinfo
+                app_tz = zoneinfo.ZoneInfo(app_tz_name)
+                start_time = start_time_naive.replace(tzinfo=app_tz)
+            elif timezone_handling == TimeZoneHandling.UTC:
+                import zoneinfo
+                start_time = start_time_naive.replace(tzinfo=zoneinfo.ZoneInfo('UTC'))
+            else:  # FLOATING
+                start_time = start_time_naive
+            
+            # 验证RRule
+            parser = RRuleParser()
+            is_valid, errors = parser.validate_rrule_string(args.rrule)
+            
+            if not is_valid:
+                print(f"❌ 无效的RRule表达式:")
+                for error in errors:
+                    print(f"  • {error}")
+                return
+            
+            # 解析RRule信息
+            rrule_info = parser.parse_rrule(args.rrule, start_time, timezone_handling)
+            
+            # 解析标签
+            tags = []
+            if args.tags:
+                tags = [tag.strip() for tag in args.tags.split(',') if tag.strip()]
+            
+            # 创建重复提醒
+            reminder = Reminder(
+                title=args.title,
+                content=args.content,
+                priority=priority,
+                trigger_at=start_time,
+                rrule=args.rrule,
+                rrule_info=rrule_info,
+                timezone_handling=timezone_handling,
+                tags=tags,
+                status=ReminderStatus.ACTIVE
+            )
+            
+            # 保存到数据库
+            if self.db.save_reminder(reminder):
+                print(f"✅ 重复提醒创建成功!")
+                print(f"📋 ID: {reminder.id}")
+                print(f"🔔 标题: {reminder.title}")
+                print(f"🔄 规则: {args.rrule}")
+                print(f"📊 复杂度: {rrule_info.complexity.name}")
+                print(f"🔢 预估次数: {rrule_info.estimated_occurrences or '无限'}")
+                
+                # 显示接下来几次触发时间
+                if rrule_info.next_occurrences_cache:
+                    print(f"📅 接下来的触发时间:")
+                    for i, dt in enumerate(rrule_info.next_occurrences_cache[:5], 1):
+                        local_dt = dt.astimezone()
+                        print(f"  {i}. {local_dt.strftime('%Y-%m-%d %H:%M:%S')}")
+                
+                # 如果调度器可用，通知重新加载（具体方法待实现）
+                if self.scheduler:
+                    try:
+                        # TODO: 实现scheduler的reload_reminders方法
+                        print("🔄 提醒已保存，守护进程将自动检测到变化")
+                    except:
+                        print("⚠️ 守护进程可能需要重启以加载新提醒")
+            else:
+                print("❌ 保存提醒失败")
+                
+        except ValueError as e:
+            print(f"❌ 时间格式错误: {e}")
+            print("正确格式: YYYY-MM-DD HH:MM:SS (如: 2025-08-17 09:30:00)")
+        except Exception as e:
+            print(f"❌ 创建重复提醒失败: {e}")
+            logger.error(f"创建重复提醒异常: {e}")
+    
+    def create_recurring_from_template(self, args):
+        """使用模板创建重复提醒"""
+        try:
+            # 获取模板
+            if args.template in COMMON_RRULES:
+                rrule_string = COMMON_RRULES[args.template]
+            else:
+                # 使用构建器创建简单模板
+                builder = RRuleBuilder()
+                if args.template == 'daily':
+                    rrule_string = builder.daily().build()
+                elif args.template == 'weekly':
+                    rrule_string = builder.weekly().build()
+                elif args.template == 'monthly':
+                    rrule_string = builder.monthly().build()
+                elif args.template == 'yearly':
+                    rrule_string = builder.yearly().build()
+                else:
+                    print(f"❌ 未知的模板: {args.template}")
+                    return
+            
+            # 如果指定了次数，添加COUNT
+            if args.count:
+                if 'COUNT=' not in rrule_string:
+                    rrule_string += f";COUNT={args.count}"
+                else:
+                    print("⚠️ 模板已包含COUNT参数，忽略--count选项")
+            
+            print(f"📋 使用模板: {args.template}")
+            print(f"🔄 生成的RRule: {rrule_string}")
+            
+            # 创建一个临时的args对象来复用create_recurring_reminder方法
+            from argparse import Namespace
+            
+            temp_args = Namespace()
+            temp_args.title = args.title
+            temp_args.content = args.content
+            temp_args.time = args.time
+            temp_args.priority = args.priority
+            temp_args.tags = args.tags
+            temp_args.timezone = 'local'
+            temp_args.rrule = rrule_string
+            
+            self.create_recurring_reminder(temp_args)
+            
+        except Exception as e:
+            print(f"❌ 使用模板创建提醒失败: {e}")
+            logger.error(f"模板创建异常: {e}")
+    
+    def list_recurring_reminders(self, args):
+        """列出重复提醒"""
+        try:
+            # 获取所有提醒
+            if args.all:
+                reminders = self.db.get_all_reminders()
+            else:
+                # 使用过滤参数获取活跃状态的提醒
+                reminders = self.db.get_all_reminders(ReminderStatus.ACTIVE)
+            
+            # 过滤出重复提醒
+            recurring_reminders = [r for r in reminders if r.is_recurring()]
+            
+            if not recurring_reminders:
+                print("📭 没有找到重复提醒")
+                return
+            
+            print(f"🔄 重复提醒列表 ({len(recurring_reminders)} 个)")
+            print("=" * 80)
+            
+            for reminder in recurring_reminders:
+                if args.compact:
+                    # 紧凑格式
+                    status_icon = self._get_status_icon(reminder.status)
+                    priority_icon = self._get_priority_icon(reminder.priority)
+                    next_trigger = "未知"
+                    if reminder.next_trigger:
+                        next_trigger = reminder.next_trigger.astimezone().strftime('%m-%d %H:%M')
+                    
+                    rrule_display = reminder.rrule[:40] if reminder.rrule else "一次性"
+                    print(f"{status_icon}{priority_icon} {reminder.title[:30]:30} | {next_trigger} | {rrule_display}")
+                else:
+                    # 详细格式
+                    print(f"📋 {reminder.title}")
+                    print(f"   ID: {reminder.id}")
+                    print(f"   状态: {self._get_status_display(reminder.status)}")
+                    print(f"   优先级: {self._get_priority_display(reminder.priority)}")
+                    print(f"   RRule: {reminder.rrule}")
+                    
+                    if reminder.rrule_info:
+                        print(f"   复杂度: {reminder.rrule_info.complexity.name}")
+                        print(f"   预估次数: {reminder.rrule_info.estimated_occurrences or '无限'}")
+                    
+                    if reminder.next_trigger:
+                        next_local = reminder.next_trigger.astimezone()
+                        print(f"   下次触发: {next_local.strftime('%Y-%m-%d %H:%M:%S')}")
+                    
+                    if reminder.tags:
+                        print(f"   标签: {', '.join(reminder.tags)}")
+                    
+                    print()
+            
+        except Exception as e:
+            print(f"❌ 列出重复提醒失败: {e}")
+            logger.error(f"列出重复提醒异常: {e}")
+    
+    def validate_rrule(self, args):
+        """验证RRule表达式"""
+        try:
+            parser = RRuleParser()
+            is_valid, errors = parser.validate_rrule_string(args.rrule)
+            
+            print(f"🔍 验证RRule: {args.rrule}")
+            print("=" * 60)
+            
+            if is_valid:
+                print("✅ RRule表达式有效")
+                
+                # 解析详细信息
+                start_time = datetime.now().replace(hour=9, minute=0, second=0, microsecond=0)
+                rrule_info = parser.parse_rrule(args.rrule, start_time)
+                
+                print(f"📊 复杂度: {rrule_info.complexity.name}")
+                print(f"🔢 预估次数: {rrule_info.estimated_occurrences or '无限'}")
+                print(f"💾 缓存大小: {len(rrule_info.next_occurrences_cache)}")
+                
+                if rrule_info.parse_errors:
+                    print(f"⚠️ 警告:")
+                    for warning in rrule_info.parse_errors:
+                        print(f"  • {warning}")
+            else:
+                print("❌ RRule表达式无效")
+                print("错误:")
+                for error in errors:
+                    print(f"  • {error}")
+                
+        except Exception as e:
+            print(f"❌ 验证失败: {e}")
+            logger.error(f"RRule验证异常: {e}")
+    
+    def preview_rrule(self, args):
+        """预览RRule触发时间"""
+        try:
+            # 解析开始时间
+            start_time = datetime.strptime(args.start, '%Y-%m-%d %H:%M:%S')
+            
+            # 解析时区处理
+            timezone_handling = TimeZoneHandling.LOCAL if args.timezone == 'local' else TimeZoneHandling.UTC
+            
+            parser = RRuleParser()
+            
+            # 验证RRule
+            is_valid, errors = parser.validate_rrule_string(args.rrule)
+            if not is_valid:
+                print(f"❌ 无效的RRule表达式:")
+                for error in errors:
+                    print(f"  • {error}")
+                return
+            
+            # 解析RRule
+            rrule_info = parser.parse_rrule(args.rrule, start_time, timezone_handling)
+            
+            print(f"🔍 预览RRule: {args.rrule}")
+            print(f"⏰ 开始时间: {start_time.strftime('%Y-%m-%d %H:%M:%S')}")
+            print(f"📊 复杂度: {rrule_info.complexity.name}")
+            print("=" * 60)
+            
+            if rrule_info.next_occurrences_cache:
+                print(f"📅 接下来的 {min(args.count, len(rrule_info.next_occurrences_cache))} 次触发时间:")
+                
+                for i, dt in enumerate(rrule_info.next_occurrences_cache[:args.count], 1):
+                    if args.timezone == 'local':
+                        display_dt = dt.astimezone()
+                        timezone_str = display_dt.strftime('%Z')
+                    else:
+                        display_dt = dt
+                        timezone_str = 'UTC'
+                    
+                    print(f"  {i:2d}. {display_dt.strftime('%Y-%m-%d %H:%M:%S')} ({timezone_str})")
+                    
+                    # 计算间隔
+                    if i == 1:
+                        first_dt = dt
+                    elif i == 2:
+                        interval = dt - first_dt
+                        print(f"      间隔: {interval}")
+            else:
+                print("❌ 无法计算触发时间")
+                
+        except ValueError as e:
+            print(f"❌ 时间格式错误: {e}")
+            print("正确格式: YYYY-MM-DD HH:MM:SS")
+        except Exception as e:
+            print(f"❌ 预览失败: {e}")
+            logger.error(f"RRule预览异常: {e}")
+    
+    def interactive_rrule_builder(self, args):
+        """交互式RRule构建器"""
+        print("🔧 交互式RRule构建器")
+        print("=" * 50)
+        
+        try:
+            builder = RRuleBuilder()
+            
+            # 选择频率
+            print("\n1. 选择重复频率:")
+            print("   1) 每天 (DAILY)")
+            print("   2) 每周 (WEEKLY)")
+            print("   3) 每月 (MONTHLY)")
+            print("   4) 每年 (YEARLY)")
+            
+            freq_choice = input("请选择 (1-4): ").strip()
+            freq_map = {'1': 'daily', '2': 'weekly', '3': 'monthly', '4': 'yearly'}
+            
+            if freq_choice not in freq_map:
+                print("❌ 无效选择")
+                return
+            
+            freq = freq_map[freq_choice]
+            
+            # 设置间隔
+            print(f"\n2. 设置间隔 (默认每1次):")
+            interval_input = input("间隔 (直接回车使用默认值1): ").strip()
+            interval = int(interval_input) if interval_input.isdigit() else 1
+            
+            # 根据频率构建基础规则
+            if freq == 'daily':
+                builder.daily(interval)
+            elif freq == 'weekly':
+                builder.weekly(interval)
+            elif freq == 'monthly':
+                builder.monthly(interval)
+            elif freq == 'yearly':
+                builder.yearly(interval)
+            
+            # 特殊条件
+            if freq in ['daily', 'weekly']:
+                print(f"\n3. 选择星期几 (可选):")
+                print("   输入星期代码，用逗号分隔 (MO,TU,WE,TH,FR,SA,SU)")
+                print("   直接回车跳过")
+                weekdays_input = input("星期几: ").strip()
+                
+                if weekdays_input:
+                    weekdays = [day.strip().upper() for day in weekdays_input.split(',')]
+                    builder.on_weekdays(weekdays)
+            
+            elif freq == 'monthly':
+                print(f"\n3. 选择月度模式:")
+                print("   1) 指定日期 (如: 1,15表示每月1号和15号)")
+                print("   2) 跳过")
+                monthly_choice = input("请选择 (1-2): ").strip()
+                
+                if monthly_choice == '1':
+                    days_input = input("日期 (用逗号分隔): ").strip()
+                    if days_input:
+                        try:
+                            days = [int(day.strip()) for day in days_input.split(',')]
+                            builder.on_month_day(days)
+                        except ValueError:
+                            print("⚠️ 日期格式错误，跳过")
+            
+            # 限制条件
+            print(f"\n4. 设置限制 (可选):")
+            print("   1) 限制次数")
+            print("   2) 跳过")
+            limit_choice = input("请选择 (1-2): ").strip()
+            
+            if limit_choice == '1':
+                count_input = input("重复次数: ").strip()
+                if count_input.isdigit():
+                    builder.count(int(count_input))
+            
+            # 构建并显示结果
+            rrule_string = builder.build()
+            
+            print(f"\n✅ 构建完成!")
+            print(f"🔄 RRule: {rrule_string}")
+            
+            # 验证并预览
+            parser = RRuleParser()
+            start_time = datetime.now().replace(hour=9, minute=0, second=0, microsecond=0)
+            rrule_info = parser.parse_rrule(rrule_string, start_time)
+            
+            print(f"📊 复杂度: {rrule_info.complexity.name}")
+            print(f"🔢 预估次数: {rrule_info.estimated_occurrences or '无限'}")
+            
+            if rrule_info.next_occurrences_cache:
+                print(f"📅 前5次触发时间:")
+                for i, dt in enumerate(rrule_info.next_occurrences_cache[:5], 1):
+                    local_dt = dt.astimezone()
+                    print(f"  {i}. {local_dt.strftime('%Y-%m-%d %H:%M:%S')}")
+            
+            # 询问是否保存为提醒
+            print(f"\n💾 是否创建为提醒? (y/N): ", end="")
+            save_choice = input().strip().lower()
+            
+            if save_choice in ['y', 'yes']:
+                title = input("提醒标题: ").strip()
+                if title:
+                    # 创建临时args来调用创建方法
+                    from argparse import Namespace
+                    
+                    temp_args = Namespace()
+                    temp_args.title = title
+                    temp_args.content = input("提醒内容 (可选): ").strip()
+                    temp_args.time = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                    temp_args.priority = 'normal'
+                    temp_args.tags = None
+                    temp_args.timezone = 'local'
+                    temp_args.rrule = rrule_string
+                    
+                    self.create_recurring_reminder(temp_args)
+            
+        except KeyboardInterrupt:
+            print(f"\n👋 构建器已退出")
+        except Exception as e:
+            print(f"❌ 构建器失败: {e}")
+            logger.error(f"交互式构建器异常: {e}")
+    
+    def edit_recurring_rrule(self, args):
+        """修改重复提醒的RRule"""
+        try:
+            # 获取提醒
+            reminder = self.db.get_reminder(args.id)
+            if not reminder:
+                print(f"❌ 未找到ID为 {args.id} 的提醒")
+                return
+            
+            if not reminder.is_recurring():
+                print(f"❌ 该提醒不是重复提醒")
+                return
+            
+            # 验证新的RRule
+            parser = RRuleParser()
+            is_valid, errors = parser.validate_rrule_string(args.rrule)
+            
+            if not is_valid:
+                print(f"❌ 无效的RRule表达式:")
+                for error in errors:
+                    print(f"  • {error}")
+                return
+            
+            # 解析新的RRule信息
+            start_time = reminder.trigger_at or datetime.now()
+            rrule_info = parser.parse_rrule(args.rrule, start_time, reminder.timezone_handling)
+            
+            # 显示变更信息
+            print(f"📋 修改重复提醒: {reminder.title}")
+            print(f"🔄 原RRule: {reminder.rrule}")
+            print(f"🔄 新RRule: {args.rrule}")
+            print(f"📊 新复杂度: {rrule_info.complexity.name}")
+            
+            # 确认修改
+            confirm = input("确认修改? (y/N): ").strip().lower()
+            if confirm not in ['y', 'yes']:
+                print("❌ 已取消修改")
+                return
+            
+            # 更新提醒
+            reminder.rrule = args.rrule
+            reminder.rrule_info = rrule_info
+            reminder.updated_at = TimeZoneUtils.now_utc()
+            
+            if self.db.save_reminder(reminder):
+                print(f"✅ RRule修改成功!")
+                
+                # 显示接下来几次触发时间
+                if rrule_info.next_occurrences_cache:
+                    print(f"📅 接下来的触发时间:")
+                    for i, dt in enumerate(rrule_info.next_occurrences_cache[:5], 1):
+                        local_dt = dt.astimezone()
+                        print(f"  {i}. {local_dt.strftime('%Y-%m-%d %H:%M:%S')}")
+                
+                # 更新调度器（具体方法待实现）
+                if self.scheduler:
+                    try:
+                        # TODO: 实现scheduler的reload_reminders方法
+                        print("🔄 提醒已保存，守护进程将自动检测到变化")
+                    except:
+                        print("⚠️ 守护进程可能需要重启以加载新提醒")
+            else:
+                print("❌ 保存修改失败")
+                
+        except Exception as e:
+            print(f"❌ 修改RRule失败: {e}")
+            logger.error(f"修改RRule异常: {e}")
+    
+    def show_recurring_reminder(self, args):
+        """显示重复提醒详情"""
+        try:
+            # 获取提醒
+            reminder = self.db.get_reminder(args.id)
+            if not reminder:
+                print(f"❌ 未找到ID为 {args.id} 的提醒")
+                return
+            
+            if not reminder.is_recurring():
+                print(f"❌ 该提醒不是重复提醒")
+                return
+            
+            print(f"🔄 重复提醒详情")
+            print("=" * 60)
+            print(f"📋 标题: {reminder.title}")
+            print(f"📝 内容: {reminder.content or '(无)'}")
+            print(f"🆔 ID: {reminder.id}")
+            print(f"📊 状态: {self._get_status_display(reminder.status)}")
+            print(f"⭐ 优先级: {self._get_priority_display(reminder.priority)}")
+            
+            if reminder.tags:
+                print(f"🏷️ 标签: {', '.join(reminder.tags)}")
+            
+            print(f"🔄 RRule: {reminder.rrule}")
+            print(f"🌍 时区处理: {reminder.timezone_handling.name}")
+            
+            if reminder.rrule_info:
+                print(f"📊 复杂度: {reminder.rrule_info.complexity.name}")
+                print(f"🔢 预估次数: {reminder.rrule_info.estimated_occurrences or '无限'}")
+                print(f"💾 缓存状态: {'有效' if reminder.rrule_info.is_cache_valid() else '已过期'}")
+            
+            if reminder.trigger_at:
+                trigger_local = reminder.trigger_at.astimezone()
+                print(f"⏰ 开始时间: {trigger_local.strftime('%Y-%m-%d %H:%M:%S')}")
+            
+            if reminder.next_trigger:
+                next_local = reminder.next_trigger.astimezone()
+                print(f"⏭️ 下次触发: {next_local.strftime('%Y-%m-%d %H:%M:%S')}")
+            
+            if reminder.last_triggered:
+                last_local = reminder.last_triggered.astimezone()
+                print(f"✅ 上次触发: {last_local.strftime('%Y-%m-%d %H:%M:%S')}")
+            
+            # 显示接下来的N次触发时间
+            if reminder.rrule_info and reminder.rrule_info.next_occurrences_cache:
+                print(f"\n📅 接下来的 {args.next} 次触发时间:")
+                for i, dt in enumerate(reminder.rrule_info.next_occurrences_cache[:args.next], 1):
+                    local_dt = dt.astimezone()
+                    print(f"  {i:2d}. {local_dt.strftime('%Y-%m-%d %H:%M:%S (%A)')}")
+            
+            created_local = reminder.created_at.astimezone()
+            updated_local = reminder.updated_at.astimezone()
+            print(f"\n📅 创建时间: {created_local.strftime('%Y-%m-%d %H:%M:%S')}")
+            print(f"📅 更新时间: {updated_local.strftime('%Y-%m-%d %H:%M:%S')}")
+            
+        except Exception as e:
+            print(f"❌ 显示重复提醒详情失败: {e}")
+            logger.error(f"显示重复提醒详情异常: {e}")
 
-
+    def _get_status_icon(self, status: ReminderStatus) -> str:
+        """获取状态图标"""
+        icons = {
+            ReminderStatus.ACTIVE: "🟢",
+            ReminderStatus.PAUSED: "🟡",
+            ReminderStatus.COMPLETED: "✅",
+            ReminderStatus.EXPIRED: "🔴",
+            ReminderStatus.DELETED: "❌",
+            ReminderStatus.SNOOZED: "😴"
+        }
+        return icons.get(status, "❓")
+    
+    def _get_priority_icon(self, priority: NotificationLevel) -> str:
+        """获取优先级图标"""
+        icons = {
+            NotificationLevel.CRITICAL: "🚨",
+            NotificationLevel.HIGH: "⚠️",
+            NotificationLevel.NORMAL: "🔔",
+            NotificationLevel.LOW: "ℹ️",
+            NotificationLevel.DEBUG: "🔧"
+        }
+        return icons.get(priority, "❓")
+    
+    def _get_status_display(self, status: ReminderStatus) -> str:
+        """获取状态显示文本"""
+        displays = {
+            ReminderStatus.ACTIVE: "🟢 活跃",
+            ReminderStatus.PAUSED: "🟡 暂停",
+            ReminderStatus.COMPLETED: "✅ 完成",
+            ReminderStatus.EXPIRED: "🔴 过期",
+            ReminderStatus.DELETED: "❌ 已删除",
+            ReminderStatus.SNOOZED: "😴 延后"
+        }
+        return displays.get(status, f"❓ {status.value}")
+    
+    def _get_priority_display(self, priority: NotificationLevel) -> str:
+        """获取优先级显示文本"""
+        displays = {
+            NotificationLevel.CRITICAL: "🚨 关键",
+            NotificationLevel.HIGH: "⚠️ 高",
+            NotificationLevel.NORMAL: "🔔 普通",
+            NotificationLevel.LOW: "ℹ️ 低",
+            NotificationLevel.DEBUG: "🔧 调试"
+        }
+        return displays.get(priority, f"❓ {priority.name}")
