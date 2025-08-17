@@ -1,6 +1,6 @@
 [project]
 name = "smart-reminder"
-version = "0.1.10"
+version = "0.2.0"
 description = "智能提醒器 - Windows 11 原生通知与iCal RRULE支持"
 authors = [
     {name = "MoMoJee", email = "momojee@yeah.net"},
