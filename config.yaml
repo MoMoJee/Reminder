@@ -1,7 +1,7 @@
 # ===================================================================
 # 智能提醒器配置文件
 # ===================================================================
-# 版本: 0.2.0
+# 版本: 0.2.1
 # 此文件包含了智能提醒器的所有配置选项
 # 修改后会自动保存，重启应用生效
 
@@ -42,6 +42,19 @@ notifications:
   powershell_fallback: true           # PowerShell 通知后备方案
   persistent_critical: true           # 关键通知是否持久显示
   group_by_tag: true                  # 是否按标签分组通知
+  # 🆕 Webhook 通知配置
+  webhook:
+    enabled: true                     # 是否启用 Webhook 通知
+    base_url: "http://127.0.0.1:8000/"        # 远程服务基础URL
+    api_key: "test123"                # API Key 认证
+    secret_key: ""                    # 用于HMAC签名的密钥
+    timeout: 30                       # 请求超时时间（秒）
+    retry_count: 3                    # 重试次数
+    retry_delay: 5                    # 重试延迟（秒）
+    device_id: ""                     # 设备ID（留空自动生成）
+    device_name: "Windows-Reminder"   # 设备名称
+    sync_interval: 300                # 同步间隔（秒）
+    conflict_resolution: "latest_wins" # 冲突解决策略：latest_wins/manual
   # 🆕 通知格式和显示配置
   format:
     show_original_time: true          # 显示原始设定时间而非当前时间

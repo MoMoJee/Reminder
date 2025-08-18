@@ -13,6 +13,14 @@ from .quiet_hours_filter import QuietHoursFilterManager
 from .timezone_utils import TimeZoneUtils
 from .database_watcher import DatabaseChangeNotifier
 
+# 🆕 导入 Webhook 相关模块
+try:
+    from .webhook_notifier import WebhookNotifier
+    from .webhook_sync_manager import WebhookSyncManager
+except ImportError:
+    WebhookNotifier = None
+    WebhookSyncManager = None
+
 from logger import logger
 
 class SchedulerEngine:
@@ -38,6 +46,11 @@ class SchedulerEngine:
         # 初始化基于过滤器的静默时段管理器
         self.quiet_hours_manager = QuietHoursFilterManager(self.config, self.notification_filter, config_manager)
 
+        # 🆕 初始化 Webhook 通知器和同步管理器
+        self.webhook_notifier = None
+        self.webhook_sync_manager = None
+        self._init_webhook_support()
+
         # 使用优先队列存储触发时间和提醒ID
         # 元素格式: (trigger_timestamp, reminder_id)
         self.trigger_queue = []
@@ -53,6 +66,30 @@ class SchedulerEngine:
         self.db_change_notifier = DatabaseChangeNotifier()
 
         logger.info("调度引擎初始化完成")
+
+    def _init_webhook_support(self):
+        """初始化 Webhook 支持"""
+        if WebhookNotifier is None or WebhookSyncManager is None:
+            logger.debug("Webhook 模块不可用，跳过初始化")
+            return
+        
+        try:
+            # 获取 Webhook 配置
+            webhook_config = self.config.get('notifications', {}).get('webhook', {})
+            
+            if webhook_config.get('enabled', False):
+                # 初始化 Webhook 通知器
+                self.webhook_notifier = WebhookNotifier(webhook_config)
+                
+                # 初始化同步管理器
+                self.webhook_sync_manager = WebhookSyncManager(self.db, self.webhook_notifier)
+                
+                logger.info("Webhook 支持已启用")
+            else:
+                logger.debug("Webhook 功能已禁用")
+                
+        except Exception as e:
+            logger.error(f"初始化 Webhook 支持失败: {e}")
 
     def _load_config(self):
         """加载配置文件"""
@@ -318,6 +355,10 @@ class SchedulerEngine:
             
             # 发送通知
             result = self.notifier.send_notification(reminder_to_send)
+            
+            # 🆕 发送 Webhook 通知
+            self._send_webhook_notification(reminder_to_send)
+            
             return result
 
         except Exception as e:
@@ -345,6 +386,31 @@ class SchedulerEngine:
                 
         except Exception as e:
             logger.warning(f"设置通知上下文失败: {reminder.id} - {e}")
+
+    def _send_webhook_notification(self, reminder: Reminder):
+        """发送 Webhook 通知"""
+        if not self.webhook_notifier:
+            return
+        
+        try:
+            # 异步发送，避免阻塞主通知流程
+            import threading
+            webhook_thread = threading.Thread(
+                target=self._async_send_webhook,
+                args=(reminder,),
+                daemon=True
+            )
+            webhook_thread.start()
+        except Exception as e:
+            logger.error(f"启动 Webhook 发送线程失败: {e}")
+    
+    def _async_send_webhook(self, reminder: Reminder):
+        """异步发送 Webhook"""
+        try:
+            if self.webhook_notifier:
+                self.webhook_notifier.send_reminder(reminder)
+        except Exception as e:
+            logger.error(f"发送 Webhook 通知失败: {reminder.id} - {e}")
 
     def _is_created_during_offline(self, created_at: datetime) -> bool:
         """检查是否在守护进程离线期间创建（改进版实现）"""

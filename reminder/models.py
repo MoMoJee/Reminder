@@ -205,6 +205,10 @@ class Reminder:
     original_trigger_time: Optional[datetime] = None       # 原始设定时间（用于显示）
     display_metadata: Optional[Dict[str, Any]] = field(default_factory=dict)     # 显示元数据
 
+    # 🆕 Webhook 同步支持
+    metadata: Optional[Dict[str, Any]] = field(default_factory=dict)  # 扩展元数据，包含远程同步信息
+    duration_seconds: Optional[int] = None        # 持续时间（秒），用于API兼容性
+
     # 统计信息
     trigger_count: int = 0                        # 总触发次数
     miss_count: int = 0                          # 错过次数
@@ -217,6 +221,12 @@ class Reminder:
             self.notification_context = {}
         if self.display_metadata is None:
             self.display_metadata = {}
+        if self.metadata is None:
+            self.metadata = {}
+        
+        # 🆕 计算 duration_seconds 用于API兼容性
+        if self.duration and self.duration_seconds is None:
+            self.duration_seconds = int(self.duration.total_seconds())
         
         # 🆕 保存原始触发时间用于显示
         if self.original_trigger_time is None:

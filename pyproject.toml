@@ -1,6 +1,6 @@
 [project]
 name = "smart-reminder"
-version = "0.2.0"
+version = "0.2.1"
 description = "智能提醒器 - Windows 11 原生通知与iCal RRULE支持"
 authors = [
     {name = "MoMoJee", email = "momojee@yeah.net"},
@@ -24,6 +24,8 @@ dependencies = [
     "concurrent-log-handler>=0.9.28",
     # Windows 通知 (调整版本以避免兼容性问题)
     "win10toast>=0.9",
+    # HTTP 请求支持
+    "requests>=2.31.0",
     # RRULE 支持
     "python-dateutil>=2.8.0",
     "icalendar>=5.0.0",

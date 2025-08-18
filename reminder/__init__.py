@@ -38,6 +38,13 @@ try:
 except ImportError:
     Windows11Notifier = None
 
+try:
+    from .webhook_notifier import WebhookNotifier
+    from .webhook_sync_manager import WebhookSyncManager
+except ImportError:
+    WebhookNotifier = None
+    WebhookSyncManager = None
+
 __version__ = "2.0.0"
 __author__ = "Assistant"
 __description__ = "智能提醒器 - M2 增强版本 (Windows 11 + iCal RRULE)"
@@ -48,6 +55,18 @@ __all__ = [
     'ReminderDatabase',
     'SchedulerEngine', 
     'ReminderCLI',
+    'WindowsNotifier',
+    'TimeZoneUtils',
+    'QuietHoursManager',
+    
+    # 新增模块
+    'RRuleParser',
+    'RRuleBuilder', 
+    'NotificationLevelFilter',
+    'FilteredBehavior',
+    'Windows11Notifier',
+    'WebhookNotifier',
+    'WebhookSyncManager',
 
     # 通知器
     'WindowsNotifier',

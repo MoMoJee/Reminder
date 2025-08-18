@@ -3,7 +3,13 @@
 控制哪些等级的通知被允许发送，以及被过滤通知的处理方式
 """
 
-import yaml
+try:
+    import yaml
+except ImportError:
+    # 如果 yaml 不可用，使用替代方案
+    import json
+    yaml = None
+
 from datetime import datetime
 from typing import List, Optional, Dict, Any
 from enum import Enum
@@ -161,7 +167,11 @@ class NotificationLevelFilter:
         """加载过滤配置"""
         try:
             with open(self.config_path, 'r', encoding='utf-8') as f:
-                config_data = yaml.safe_load(f)
+                if yaml:
+                    config_data = yaml.safe_load(f)
+                else:
+                    # 如果没有 yaml，使用 json 作为后备
+                    config_data = json.load(f)
             
             filter_config = config_data.get('notifications', {}).get('level_filter', {})
             
@@ -639,7 +649,10 @@ class NotificationLevelFilter:
         try:
             # 读取现有配置文件
             with open(self.config_path, 'r', encoding='utf-8') as f:
-                config_data = yaml.safe_load(f)
+                if yaml:
+                    config_data = yaml.safe_load(f)
+                else:
+                    config_data = json.load(f)
             
             # 确保notifications和level_filter部分存在
             if 'notifications' not in config_data:
@@ -657,7 +670,10 @@ class NotificationLevelFilter:
             
             # 写回文件
             with open(self.config_path, 'w', encoding='utf-8') as f:
-                yaml.dump(config_data, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
+                if yaml:
+                    yaml.dump(config_data, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
+                else:
+                    json.dump(config_data, f, indent=2, ensure_ascii=False)
             
             logger.warning(f"使用备用方法保存过滤配置: {self.config_path}")
             

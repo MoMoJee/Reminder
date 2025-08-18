@@ -194,6 +194,36 @@ class ReminderCLI:
         tz_check_parser = timezone_subparsers.add_parser('check', help='检查时区配置')
         tz_check_parser.set_defaults(func=self.check_timezone)
 
+        # 🆕 Webhook 同步管理
+        webhook_parser = subparsers.add_parser('webhook', help='Webhook 同步管理')
+        webhook_subparsers = webhook_parser.add_subparsers(title='Webhook 命令', dest='webhook_command')
+        
+        # Webhook 状态查看
+        webhook_status_parser = webhook_subparsers.add_parser('status', help='查看 Webhook 同步状态')
+        webhook_status_parser.set_defaults(func=self.show_webhook_status)
+        
+        # 测试 Webhook 连接
+        webhook_test_parser = webhook_subparsers.add_parser('test', help='测试 Webhook 连接')
+        webhook_test_parser.set_defaults(func=self.test_webhook_connection)
+        
+        # 手动同步
+        webhook_sync_parser = webhook_subparsers.add_parser('sync', help='手动同步提醒')
+        webhook_sync_parser.add_argument('--force', action='store_true', help='强制同步，忽略进行中的同步')
+        webhook_sync_parser.set_defaults(func=self.manual_webhook_sync)
+        
+        # 发送单个提醒
+        webhook_send_parser = webhook_subparsers.add_parser('send', help='发送单个提醒到远程服务')
+        webhook_send_parser.add_argument('id', help='提醒ID')
+        webhook_send_parser.set_defaults(func=self.send_reminder_webhook)
+        
+        # 配置 Webhook
+        webhook_config_parser = webhook_subparsers.add_parser('config', help='配置 Webhook 设置')
+        webhook_config_parser.add_argument('--url', help='设置 API 基础 URL')
+        webhook_config_parser.add_argument('--api-key', help='设置 API Key')
+        webhook_config_parser.add_argument('--enable', action='store_true', help='启用 Webhook')
+        webhook_config_parser.add_argument('--disable', action='store_true', help='禁用 Webhook')
+        webhook_config_parser.set_defaults(func=self.configure_webhook)
+
         # RRule 重复规则管理
         rrule_parser = subparsers.add_parser('rrule', help='重复规则管理')
         rrule_subparsers = rrule_parser.add_subparsers(title='重复规则命令', dest='rrule_command')
@@ -1939,3 +1969,181 @@ class ReminderCLI:
             NotificationLevel.DEBUG: "🔧 调试"
         }
         return displays.get(priority, f"❓ {priority.name}")
+
+    # 🆕 Webhook 相关命令实现
+
+    def show_webhook_status(self, args):
+        """显示 Webhook 同步状态"""
+        try:
+            if not self.scheduler or not hasattr(self.scheduler, 'webhook_sync_manager'):
+                print("❌ Webhook 功能不可用或未启用")
+                return
+            
+            sync_manager = self.scheduler.webhook_sync_manager
+            if not sync_manager:
+                print("❌ Webhook 同步管理器未初始化")
+                return
+            
+            status = sync_manager.get_sync_status()
+            
+            print("🌐 Webhook 同步状态")
+            print("=" * 50)
+            print(f"连接状态: {'🟢 已连接' if status['connection_status'] == 'connected' else '🔴 断开连接'}")
+            print(f"连接信息: {status['connection_message']}")
+            print(f"总提醒数: {status['total_reminders']}")
+            print(f"已同步数: {status['synced_reminders']}")
+            print(f"待同步数: {status['pending_sync']}")
+            
+            if status['last_sync']:
+                last_sync = status['last_sync']
+                if isinstance(last_sync, str):
+                    from datetime import datetime
+                    last_sync = datetime.fromisoformat(last_sync)
+                local_time = last_sync.astimezone()
+                print(f"最后同步: {local_time.strftime('%Y-%m-%d %H:%M:%S')}")
+            else:
+                print("最后同步: 从未同步")
+            
+            print(f"同步状态: {'🔄 同步中' if status['sync_in_progress'] else '⏸️ 空闲'}")
+            
+        except Exception as e:
+            print(f"❌ 获取 Webhook 状态失败: {e}")
+            logger.error(f"获取 Webhook 状态异常: {e}")
+
+    def test_webhook_connection(self, args):
+        """测试 Webhook 连接"""
+        try:
+            if not self.scheduler or not hasattr(self.scheduler, 'webhook_notifier'):
+                print("❌ Webhook 功能不可用或未启用")
+                return
+            
+            webhook_notifier = self.scheduler.webhook_notifier
+            if not webhook_notifier:
+                print("❌ Webhook 通知器未初始化")
+                return
+            
+            print("🔄 测试 Webhook 连接...")
+            success, message = webhook_notifier.test_connection()
+            
+            if success:
+                print(f"✅ 连接测试成功: {message}")
+            else:
+                print(f"❌ 连接测试失败: {message}")
+                
+        except Exception as e:
+            print(f"❌ 测试连接失败: {e}")
+            logger.error(f"测试 Webhook 连接异常: {e}")
+
+    def manual_webhook_sync(self, args):
+        """手动同步提醒"""
+        try:
+            if not self.scheduler or not hasattr(self.scheduler, 'webhook_sync_manager'):
+                print("❌ Webhook 功能不可用或未启用")
+                return
+            
+            sync_manager = self.scheduler.webhook_sync_manager
+            if not sync_manager:
+                print("❌ Webhook 同步管理器未初始化")
+                return
+            
+            print("🔄 开始手动同步...")
+            stats = sync_manager.sync_reminders(force=args.force)
+            
+            print("✅ 同步完成")
+            print(f"📤 上传: {stats['uploaded']} 个提醒")
+            print(f"📥 下载: {stats['downloaded']} 个提醒")
+            if stats['conflicts'] > 0:
+                print(f"⚠️ 冲突: {stats['conflicts']} 个")
+            if stats['errors'] > 0:
+                print(f"❌ 错误: {stats['errors']} 个")
+                
+        except Exception as e:
+            print(f"❌ 手动同步失败: {e}")
+            logger.error(f"手动 Webhook 同步异常: {e}")
+
+    def send_reminder_webhook(self, args):
+        """发送单个提醒到远程服务"""
+        try:
+            if not self.scheduler or not hasattr(self.scheduler, 'webhook_notifier'):
+                print("❌ Webhook 功能不可用或未启用")
+                return
+            
+            webhook_notifier = self.scheduler.webhook_notifier
+            if not webhook_notifier:
+                print("❌ Webhook 通知器未初始化")
+                return
+            
+            # 获取提醒
+            reminder = self.db.get_reminder(args.id)
+            if not reminder:
+                print(f"❌ 未找到提醒: {args.id}")
+                return
+            
+            print(f"📤 发送提醒到远程服务: {reminder.title}")
+            success = webhook_notifier.send_reminder(reminder)
+            
+            if success:
+                print("✅ 发送成功")
+                # 保存更新后的提醒（可能包含remote_id）
+                self.db.save_reminder(reminder)
+            else:
+                print("❌ 发送失败")
+                
+        except Exception as e:
+            print(f"❌ 发送提醒失败: {e}")
+            logger.error(f"发送提醒 Webhook 异常: {e}")
+
+    def configure_webhook(self, args):
+        """配置 Webhook 设置"""
+        try:
+            # 加载当前配置
+            from .config_manager import get_config_manager
+            config_manager = get_config_manager()
+            
+            # 更新配置
+            changes_made = False
+            
+            if args.url:
+                config_manager._raw_config.setdefault('notifications', {})
+                config_manager._raw_config['notifications'].setdefault('webhook', {})
+                config_manager._raw_config['notifications']['webhook']['base_url'] = args.url
+                changes_made = True
+                print(f"✅ 设置 API URL: {args.url}")
+            
+            if args.api_key:
+                config_manager._raw_config.setdefault('notifications', {})
+                config_manager._raw_config['notifications'].setdefault('webhook', {})
+                config_manager._raw_config['notifications']['webhook']['api_key'] = args.api_key
+                changes_made = True
+                print("✅ 设置 API Key")
+            
+            if args.enable:
+                config_manager._raw_config.setdefault('notifications', {})
+                config_manager._raw_config['notifications'].setdefault('webhook', {})
+                config_manager._raw_config['notifications']['webhook']['enabled'] = True
+                changes_made = True
+                print("✅ 启用 Webhook")
+            
+            if args.disable:
+                config_manager._raw_config.setdefault('notifications', {})
+                config_manager._raw_config['notifications'].setdefault('webhook', {})
+                config_manager._raw_config['notifications']['webhook']['enabled'] = False
+                changes_made = True
+                print("✅ 禁用 Webhook")
+            
+            if changes_made:
+                # 保存配置文件
+                config_manager.save_config()
+                print("💾 配置已保存，重启应用后生效")
+            else:
+                # 显示当前配置
+                webhook_config = config_manager._raw_config.get('notifications', {}).get('webhook', {})
+                print("🔧 当前 Webhook 配置:")
+                print(f"  状态: {'🟢 启用' if webhook_config.get('enabled', False) else '🔴 禁用'}")
+                print(f"  URL: {webhook_config.get('base_url', '未设置')}")
+                print(f"  API Key: {'已设置' if webhook_config.get('api_key') else '未设置'}")
+                print(f"  设备名: {webhook_config.get('device_name', 'Windows-Reminder')}")
+                
+        except Exception as e:
+            print(f"❌ 配置 Webhook 失败: {e}")
+            logger.error(f"配置 Webhook 异常: {e}")
