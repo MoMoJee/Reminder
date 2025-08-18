@@ -6,3 +6,5 @@
 /.venv/
 /config.yaml
 /test_data/
+/toolsCfg.json
+/modelCfg.json

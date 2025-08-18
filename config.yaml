@@ -218,6 +218,33 @@ debug:
   quiet_hours_test_mode: false        # 静默时段测试模式
 
 # -------------------------------------------------------------------
+# AI助手配置
+# -------------------------------------------------------------------
+ai_assistant:
+  enabled: true                       # 是否启用AI助手功能
+  model_cfg_key: "kimi-k2-turbo-preview-api"  # 使用的AI模型配置键
+  auto_execute_in_single_mode: true   # 单次命令模式是否自动执行
+  max_conversation_history: 10        # 最大对话历史保留数量
+  conversation_timeout_minutes: 30    # 对话超时时间（分钟）
+  # 熬夜时间提醒配置
+  night_owl_reminder:
+    enabled: true                     # 是否启用熬夜时间提醒
+    start_hour: 0                     # 开始小时（0点）
+    end_hour: 4                       # 结束小时（4点）
+    trigger_words: ["明天", "后天", "明日", "tomorrow"]  # 触发词
+  # 智能建议配置
+  smart_suggestions:
+    priority_keywords:                # 关键词到优先级的映射
+      critical: ["紧急", "urgent", "critical", "重要会议", "面试", "考试", "手术", "航班"]
+      high: ["会议", "meeting", "约会", "deadline", "截止", "医生", "重要"]
+      normal: ["提醒", "记住", "通知"]
+    tag_suggestions:                  # 自动标签建议
+      work: ["工作", "会议", "项目", "deadline", "同事"]
+      health: ["医生", "体检", "吃药", "运动", "健身"]
+      personal: ["生日", "纪念日", "约会", "聚餐", "家人"]
+      study: ["学习", "考试", "作业", "课程", "培训"]
+
+# -------------------------------------------------------------------
 # 通知过滤器状态（自动管理，请勿手动修改）
 # -------------------------------------------------------------------
 notification_filter:

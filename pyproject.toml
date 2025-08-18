@@ -36,6 +36,9 @@ dependencies = [
     # 系统集成
     "psutil>=5.9.0",
     "ruamel-yaml>=0.18.14",
+    # AI 相关
+    "openai",
+    "ollama",
 ]
 
 [project.optional-dependencies]

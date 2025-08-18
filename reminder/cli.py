@@ -290,6 +290,12 @@ class ReminderCLI:
         rrule_show_parser.add_argument('-n', '--next', type=int, default=5, help='显示接下来的N次触发时间')
         rrule_show_parser.set_defaults(func=self.show_recurring_reminder)
 
+        # AI助手命令
+        ai_parser = subparsers.add_parser('ai', help='AI智能助手（自然语言创建和管理提醒）')
+        ai_parser.add_argument('query', nargs='*', help='自然语言描述，如：明天9点提醒我开会')
+        ai_parser.add_argument('-i', '--interactive', action='store_true', help='启动交互模式')
+        ai_parser.set_defaults(func=self.handle_ai_command)
+
         return parser
 
     def create_reminder(self, args):
@@ -2141,9 +2147,77 @@ class ReminderCLI:
                 print("🔧 当前 Webhook 配置:")
                 print(f"  状态: {'🟢 启用' if webhook_config.get('enabled', False) else '🔴 禁用'}")
                 print(f"  URL: {webhook_config.get('base_url', '未设置')}")
-                print(f"  API Key: {'已设置' if webhook_config.get('api_key') else '未设置'}")
+                print(f"  API Key: {'🔑 已设置' if webhook_config.get('api_key') else '❌ 未设置'}")
                 print(f"  设备名: {webhook_config.get('device_name', 'Windows-Reminder')}")
                 
         except Exception as e:
             print(f"❌ 配置 Webhook 失败: {e}")
             logger.error(f"配置 Webhook 异常: {e}")
+
+    def handle_ai_command(self, args):
+        """处理AI自然语言命令"""
+        try:
+            # 延迟导入，避免启动时的依赖问题
+            from .ai_assistant import ReminderAIAssistant
+            
+            # 初始化AI助手（如果还没有）
+            if not hasattr(self, 'ai_assistant'):
+                from .config_manager import get_config_manager
+                config_manager = get_config_manager()
+                self.ai_assistant = ReminderAIAssistant(self, config_manager)
+            
+            if args.interactive:
+                self._start_interactive_ai_mode()
+            else:
+                if not args.query:
+                    print("请提供自然语言描述，或使用 -i 参数启动交互模式")
+                    print("例如: python main.py ai '明天9点提醒我开会'")
+                    print("或者: python main.py ai -i")
+                    return
+                
+                user_input = ' '.join(args.query)
+                session_id = str(__import__('uuid').uuid4())
+                result = self.ai_assistant.process_input(user_input, session_id, auto_execute=True)
+                print(result)
+                
+        except ImportError as e:
+            print("❌ AI助手功能需要额外的依赖，请检查utils.py中的Responsor类是否可用")
+            logger.error(f"AI助手导入失败: {e}")
+        except Exception as e:
+            print(f"❌ AI助手执行失败: {e}")
+            logger.error(f"AI助手异常: {e}")
+
+    def _start_interactive_ai_mode(self):
+        """启动交互式AI模式"""
+        print("🤖 智能提醒器AI助手启动！")
+        print("💡 您可以用自然语言描述需求，例如:")
+        print("   • 明天上午9点提醒我开会")
+        print("   • 每天早上7点提醒我起床")
+        print("   • 设置过滤器只显示高优先级通知")
+        print("   • 禁用静默时段2小时")
+        print("   • 输入 '退出' 结束对话")
+        print()
+        
+        session_id = str(__import__('uuid').uuid4())
+        
+        while True:
+            try:
+                user_input = input("您> ").strip()
+                if not user_input:
+                    continue
+                    
+                if user_input.lower() in ['退出', 'exit', 'quit', 'q']:
+                    break
+                    
+                result = self.ai_assistant.process_input(user_input, session_id)
+                print(f"\n🤖 助手> {result}\n")
+                
+            except KeyboardInterrupt:
+                break
+            except EOFError:
+                break
+            except Exception as e:
+                print(f"\n❌ 处理请求时发生错误: {e}\n")
+                logger.error(f"交互式AI模式异常: {e}")
+        
+        print("\n👋 再见！感谢使用智能提醒器AI助手！")
