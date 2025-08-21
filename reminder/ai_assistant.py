@@ -729,23 +729,38 @@ class ReminderAIAssistant:
             return "没有待修改的操作"
             
         current_details = state.pending_confirmation.get("details", {})
+        current_operation = state.pending_confirmation.get("operation", "")
         
         # 使用相同的时间上下文增强方法
         enhanced_input = self._enhance_message_with_context(user_input)
         
-        # 构建修改请求的上下文
+        # 构建完整的修改上下文，包含所有原始信息
         modification_context = f"""{enhanced_input}
 
 ---
 
-用户想要修改以下提醒的参数：
+用户想要修改以下提醒操作的参数：
 
-当前参数：
-- 提醒内容: {current_details.get('title', '未设置')}
-- 提醒时间: {current_details.get('trigger_time', '未设置')}
+**原始操作：** {current_operation}
+
+**当前完整参数：**
+- 提醒标题: {current_details.get('title', '未设置')}
+- 提醒时间: {current_details.get('trigger_time', current_details.get('start_time', '未设置'))}
 - 优先级: {current_details.get('priority', 'NORMAL')}
+- 提醒内容: {current_details.get('content', '未设置')}
+- 重复规则(RRULE): {current_details.get('rrule', '无重复')}
+- 标签: {current_details.get('tags', '无标签')}
+- 其他参数: {json.dumps({k: v for k, v in current_details.items() if k not in ['title', 'trigger_time', 'start_time', 'priority', 'content', 'rrule', 'tags']}, ensure_ascii=False)}
 
-请解析用户的修改意图，并使用相应的工具来处理。如果是简单的参数修改，请直接调用相应的创建工具。"""
+**用户修改要求：** {user_input}
+
+请根据用户的修改要求，保持原有参数不变，只修改用户明确要求变更的参数。
+特别注意：
+1. 如果原来有RRULE规则，且用户没有明确要求取消重复，请保持RRULE规则
+2. 如果原来是单次提醒，且用户要求添加重复规则，请切换到create_rrule_reminder
+3. 保持用户没有明确要求修改的所有原始参数
+
+请使用相应的工具函数来生成修改后的提醒。"""
 
         # 使用LLM来理解修改意图
         try:

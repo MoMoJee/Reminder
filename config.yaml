@@ -185,9 +185,9 @@ scheduler:
 # 日志配置
 # -------------------------------------------------------------------
 logging:
-  level: INFO                         # 日志等级 (DEBUG/INFO/WARNING/ERROR/CRITICAL)
+  level: ERROR                         # 日志等级 (DEBUG/INFO/WARNING/ERROR/CRITICAL)
   file: reminder.log                  # 日志文件名
-  max_size: 10MB                      # 单个日志文件最大大小
+  max_size: 3MB                      # 单个日志文件最大大小
   backup_count: 5                     # 保留的日志文件数量
   # 详细日志选项
   detailed_logging:

@@ -18,6 +18,7 @@ class ReminderCLI:
     """提醒器命令行接口"""
 
     def __init__(self, database: ReminderDatabase, scheduler: Optional[SchedulerEngine] = None):
+        self.ai_assistant = None  # 预定义，不一定启动
         self.db = database
         self.scheduler = scheduler
 
@@ -2181,7 +2182,7 @@ class ReminderCLI:
                 print(result)
                 
         except ImportError as e:
-            print("❌ AI助手功能需要额外的依赖，请检查utils.py中的Responsor类是否可用")
+            print("❌ AI助手功能需要额外的依赖: Responsor. 请检查 utils.py 中是否有 Responsor 类可用")
             logger.error(f"AI助手导入失败: {e}")
         except Exception as e:
             print(f"❌ AI助手执行失败: {e}")
